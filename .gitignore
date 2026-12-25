@@ -1,0 +1,20 @@
+# Carpetas temporales y compilados .NET
+.tmp/
+execution/brain_server/bin/
+execution/brain_server/obj/
+execution/brain_server/publish/
+
+# Credenciales y variables de entorno locales (NUNCA subir a Git)
+.env
+*.env
+!*.example.env
+!qa-env.template.env
+credentials.json
+token.json
+session-state.json
+
+# SO / IDE
+.DS_Store
+Thumbs.db
+*.user
+*.suo

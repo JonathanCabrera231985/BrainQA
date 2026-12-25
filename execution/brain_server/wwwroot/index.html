@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SIPE Agent Brain — Portal Corporativo QA & Ingeniería</title>
+  <link rel="stylesheet" href="styles.css?v=20261224" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="logo">🧠</div>
+      <div>
+        <h1>SIPE Agent Brain</h1>
+        <p id="serverStatus" class="subtitle">Conectando con SIPE_AGENT_BRAIN...</p>
+      </div>
+    </div>
+    <div class="topbar-actions">
+      <label class="user-badge" title="Usuario registrado en auditoría (X-User-Login)">
+        <span>👤</span>
+        <input id="userLoginInput" type="text" placeholder="DOMSIPECOM\usuario" />
+      </label>
+      <button id="btnWiki" class="btn btn-secondary">📚 Wiki &amp; Guías</button>
+      <button id="btnPromptsGlobal" class="btn btn-secondary">📜 Prompts Maestros</button>
+      <button id="btnAudit" class="btn btn-secondary">🛡️ Auditoría</button>
+      <button id="btnNewLearning" class="btn btn-primary">+ Aprendizaje</button>
+    </div>
+  </header>
+
+  <main class="container">
+    <div id="portfolioView">
+    <!-- Bento KPI Grid -->
+    <section class="kpi-grid" id="kpiGrid">
+      <div class="kpi-card"><span class="kpi-label">Proyectos Activos</span><strong id="kpiProyectos" class="kpi-val">-</strong></div>
+      <div class="kpi-card"><span class="kpi-label">Repositorios Git</span><strong id="kpiRepos" class="kpi-val">-</strong></div>
+      <div class="kpi-card"><span class="kpi-label">Prompts Vigentes</span><strong id="kpiPrompts" class="kpi-val">-</strong></div>
+      <div class="kpi-card"><span class="kpi-label">Directivas Técnicas</span><strong id="kpiDirectivas" class="kpi-val">-</strong></div>
+      <div class="kpi-card"><span class="kpi-label">Aprendizajes</span><strong id="kpiAprendizajes" class="kpi-val">-</strong></div>
+      <div class="kpi-card accent"><span class="kpi-label">Casos de Prueba QA</span><strong id="kpiCasos" class="kpi-val">-</strong></div>
+    </section>
+
+    <div class="workspace-grid">
+      <!-- Sidebar Proyectos -->
+      <aside class="panel sidebar">
+        <div class="panel-header">
+          <h2>Proyectos</h2>
+          <span id="projCount" class="pill">0</span>
+        </div>
+        <input id="projectSearch" class="search-input" type="search" placeholder="Filtrar proyecto o cliente..." />
+        <div id="projectList" class="project-list"></div>
+      </aside>
+
+      <!-- Detalle Proyecto -->
+      <section class="panel detail-panel">
+        <div id="detailHeader" class="detail-header">
+          <div>
+            <h2 id="projTitle">Selecciona un proyecto</h2>
+            <p id="projMeta" class="subtitle">Explora repositorios, directivas, hallazgos, casos QA y RCAs desde SQL Server.</p>
+          </div>
+          <div class="detail-actions">
+            <a id="btnExportExcel" class="btn btn-success hidden" target="_blank">⬇️ Exportar Matriz .xlsx</a>
+            <button id="btnNewFinding" class="btn btn-secondary hidden">+ Hallazgo BUG</button>
+          </div>
+        </div>
+
+        <nav class="tabs" id="detailTabs">
+          <button class="tab active" data-tab="overview">Resumen & Repos</button>
+          <button class="tab" data-tab="qa">Matriz QA & Checklists</button>
+          <button class="tab" data-tab="findings">Hallazgos (<span id="tabFindingsCount">0</span>)</button>
+          <button class="tab" data-tab="directive">Directiva</button>
+          <button class="tab" data-tab="learnings">Aprendizajes & RCAs</button>
+        </nav>
+
+        <div id="tabContent" class="tab-content">
+          <div class="empty-state">Cargando portafolio de proyectos...</div>
+        </div>
+      </section>
+    </div>
+    </div>
+
+    <!-- Vista WIKI Corporativa -->
+    <section id="wikiView" class="hidden"></section>
+  </main>
+
+  <!-- Modal genérico -->
+  <div id="modalBackdrop" class="modal-backdrop hidden">
+    <div class="modal">
+      <div class="modal-header">
+        <h3 id="modalTitle">Modal</h3>
+        <button id="modalClose" class="icon-btn">✕</button>
+      </div>
+      <div id="modalBody" class="modal-body"></div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+  <script src="wiki.js?v=20261224"></script>
+  <script src="app.js?v=20261224"></script>
+</body>
+</html>
