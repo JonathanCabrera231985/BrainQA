@@ -216,7 +216,7 @@ Adicionalmente, consulta get_project_environment("<CODIGO_PROYECTO>") para mostr
               <div class="wiki-check-item"><span>✅</span><div><strong>Paso 1 (Certificado HTTPS):</strong> Instala automáticamente <code>sipecom-brain-root-ca.cer</code> en tu almacén de confianza local (<code>Cert:\\CurrentUser\\Root</code>) para eliminar cualquier aviso de "No es seguro" en el navegador y en el cliente MCP.</div></div>
               <div class="wiki-check-item"><span>✅</span><div><strong>Paso 2 (Conectividad):</strong> Verifica en vivo el estado de <code>https://C50QWFRESE1MEDI:5443/health</code>.</div></div>
               <div class="wiki-check-item"><span>✅</span><div><strong>Paso 3 (Registro MCP):</strong> Agrega <code>"sipe-agent-brain"</code> en <code>%USERPROFILE%\\.gemini\\config\\mcp_config.json</code>.</div></div>
-              <div class="wiki-check-item"><span>✅</span><div><strong>Paso 4 (Reglas y Skill QA):</strong> Instala la regla global <code>sipe-brain-rules.md</code> y el agente ejecutor <code>sipe-qa-executor</code> (scripts + generador Word SIPECOM).</div></div>
+              <div class="wiki-check-item"><span>✅</span><div><strong>Paso 4 (Reglas y Skills):</strong> Instala la regla global <code>sipe-brain-rules.md</code> y los skills <code>sipe-qa-executor</code> y <code>sipe-repo-orchestrator</code>.</div></div>
             </div>
 
             <h4 class="wiki-h4">Opción B — Configuración Manual Paso a Paso</h4>
@@ -273,12 +273,12 @@ Adicionalmente, consulta get_project_environment("<CODIGO_PROYECTO>") para mostr
               <div class="wiki-step-card">
                 <div class="wiki-step-num">Paso 2</div>
                 <h4>Preparar la carpeta local y clonar repositorios</h4>
-                <p>Crea la carpeta raíz del proyecto en tu máquina y clona los repositorios en su rama productiva confirmada:</p>
-                ${codeBlock(`mkdir C:\\Proyectos\\MI-PROYECTO
-cd C:\\Proyectos\\MI-PROYECTO
-mkdir directives, execution, .tmp, Informes
-git clone https://dev.azure.com/sipecom/MiProyecto/_git/MiRepo.Api
-git clone https://dev.azure.com/sipecom/MiProyecto/_git/MiRepo.Web`, 'PowerShell — Inicialización local')}
+                <p>Usa el skill reutilizable <code>sipe-repo-orchestrator</code> (reemplaza el antiguo <code>ExtraccionDeRepositorio.ps1</code> por proyecto; sin PATs hardcodeados ni persistencia de <code>http.extraHeader</code> en <code>.git/config</code>, y genera JSON listo para MCP <code>sync_repositories</code>):</p>
+                ${codeBlock(`& "$env:USERPROFILE\\.gemini\\config\\skills\\sipe-repo-orchestrator\\scripts\\sincronizar_repos_sipecom.ps1" \`
+  -CodigoProyecto "MI-PROYECTO" \`
+  -ServidorAzureDevOps "https://azdevops1.sipecom.com/SIPEProyectos" \`
+  -ProyectoAzureDevOps "MI-PROYECTO" \`
+  -CarpetaDestino ".\\Repositorios" -RamaObjetivo "main" -InitStructure`, 'PowerShell — Sincronizar repos con sipe-repo-orchestrator')}
               </div>
 
               <div class="wiki-step-card">

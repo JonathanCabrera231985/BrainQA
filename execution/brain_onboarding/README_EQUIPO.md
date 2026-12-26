@@ -15,10 +15,13 @@ powershell -ExecutionPolicy Bypass -File "\\C50QWFRESE1MEDI\c$\inetpub\SipeAgent
 3. Registra `"sipe-agent-brain": { "url": "https://C50QWFRESE1MEDI:5443/mcp" }` en `%USERPROFILE%\.gemini\config\mcp_config.json` (sin borrar tus otros MCPs).
 4. Instala la regla global `%USERPROFILE%\.gemini\config\rules\sipe-brain-rules.md`.
 5. Instala el agente **`sipe-qa-executor`** (`%USERPROFILE%\.gemini\config\skills\sipe-qa-executor\`), incluyendo el verificador de portales/BD/servicios, la plantilla de credenciales por proyecto (`qa-env.template.env`), el logo oficial SIPECOM y el generador de Informe Word SIPECOM paso a paso (`.docx`).
+6. Instala el agente **`sipe-repo-orchestrator`** (`%USERPROFILE%\.gemini\config\skills\sipe-repo-orchestrator\`), que reemplaza los scripts heredados `ExtraccionDeRepositorio.ps1` por proyecto: crea la estructura de 3 capas, clona/actualiza repositorios con credenciales seguras (sin PATs embebidos ni persistidos en `.git/config`) y sincroniza el inventario Git con `sync_repositories`.
 
 ## Cómo usarlo en el día a día (ejemplos de prompts)
 - **Al iniciar trabajo en un proyecto existente:**
   > *"Carga el Brain del proyecto `BAMA` (o `PROPAC-FE`, `FRESENIUS`, `UNACEM`, `DURAGAS-FE`) usando `sipe-agent-brain` y resúmeme los hallazgos críticos abiertos."*
+- **Al clonar/actualizar repositorios o dar de alta un proyecto nuevo (reemplaza `ExtraccionDeRepositorio.ps1`):**
+  > *"Usa el agente `sipe-repo-orchestrator` para inicializar la estructura de 3 capas de `MI-PROYECTO`, clonar/actualizar sus repositorios desde Azure DevOps con credencial segura y sincronizar el inventario con `sync_repositories`."*
 - **Al diseñar o auditar casos de prueba QA:**
   > *"Obtén el prompt `QA_SENIOR_TEST_GEN` y el resumen de la suite vigente de `FRESENIUS` desde `sipe-agent-brain`."*
 - **Al ejecutar pruebas QA y generar el Informe Word SIPECOM:**

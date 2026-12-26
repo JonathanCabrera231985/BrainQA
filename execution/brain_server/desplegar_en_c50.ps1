@@ -1,8 +1,10 @@
-param(
+﻿param(
     [string]$Server = "C50QWFRESE1MEDI",
     [int]$Port = 5180,
     [string]$SiteName = "SipeAgentBrain",
-    [string]$LocalPublishPath = ""
+    [string]$LocalPublishPath = "",
+    # Recomendación de seguridad: restringir a la subred corporativa/VPN (ej. "10.0.0.0/8,172.16.0.0/12")
+    [string]$AllowedRemoteAddress = "Any"
 )
 
 $ErrorActionPreference = "Stop"
@@ -25,8 +27,8 @@ Write-Output "=== 2. Copiando paquete publicado hacia $remoteUnc ==="
 Copy-Item -Path "$LocalPublishPath\*" -Destination $remoteUnc -Recurse -Force
 
 Write-Output "=== 3. Configurando IIS, Firewall y permisos SQL en $Server ==="
-Invoke-Command -ComputerName $Server -ArgumentList $SiteName, $remoteLocal, $Port -ScriptBlock {
-    param($name, $path, $port)
+Invoke-Command -ComputerName $Server -ArgumentList $SiteName, $remoteLocal, $Port, $AllowedRemoteAddress -ScriptBlock {
+    param($name, $path, $port, $allowedRemote)
     Import-Module WebAdministration
 
     if (-not (Test-Path "IIS:\AppPools\$name")) {
@@ -45,9 +47,9 @@ Invoke-Command -ComputerName $Server -ArgumentList $SiteName, $remoteLocal, $Por
     # Permisos NTFS mínimos para el AppPool
     icacls $path /grant "IIS APPPOOL\${name}:(OI)(CI)RX" /T /Q | Out-Null
 
-    # Regla de Firewall para el equipo en red interna
+    # Regla de Firewall para el equipo en red interna (usar -AllowedRemoteAddress para restringir por CIDR/VPN)
     if (-not (Get-NetFirewallRule -DisplayName "$name HTTP/MCP $port" -ErrorAction SilentlyContinue)) {
-        New-NetFirewallRule -DisplayName "$name HTTP/MCP $port" -Direction Inbound -Protocol TCP -LocalPort $port -Action Allow | Out-Null
+        New-NetFirewallRule -DisplayName "$name HTTP/MCP $port" -Direction Inbound -Protocol TCP -LocalPort $port -RemoteAddress $allowedRemote -Action Allow | Out-Null
     }
 
     # === HTTPS SEGURO (Puerto 5443) con CA Interna SIPECOM + Certificado TLS con SANs ===
@@ -118,7 +120,7 @@ Invoke-Command -ComputerName $Server -ArgumentList $SiteName, $remoteLocal, $Por
     $binding.AddSslCertificate($cert.Thumbprint, "My")
 
     if (-not (Get-NetFirewallRule -DisplayName "$name HTTPS $sslPort" -ErrorAction SilentlyContinue)) {
-        New-NetFirewallRule -DisplayName "$name HTTPS $sslPort" -Direction Inbound -Protocol TCP -LocalPort $sslPort -Action Allow | Out-Null
+        New-NetFirewallRule -DisplayName "$name HTTPS $sslPort" -Direction Inbound -Protocol TCP -LocalPort $sslPort -RemoteAddress $allowedRemote -Action Allow | Out-Null
     }
     Write-Output "HTTPS seguro habilitado en puerto $sslPort | Cert: $($cert.Subject) | Thumbprint: $($cert.Thumbprint) | Expira: $($cert.NotAfter)"
 

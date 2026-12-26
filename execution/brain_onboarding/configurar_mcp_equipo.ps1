@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Instalador de 1 clic para conectar a cualquier técnico del equipo (QA, Dev, Mesa de Ayuda)
     al Brain Centralizado SIPE_AGENT_BRAIN en C50QWFRESE1MEDI:5443 (HTTPS seguro).
@@ -6,7 +6,7 @@
     1. Instala el certificado raíz interno SIPECOM (sipecom-brain-root-ca.cer) en el almacén de confianza del usuario.
     2. Prueba conectividad HTTPS contra https://C50QWFRESE1MEDI:5443/health.
     3. Registra/actualiza "sipe-agent-brain" en ~/.gemini/config/mcp_config.json preservando otros MCPs.
-    4. Instala la regla global sipe-brain-rules.md y el skill sipe-qa-executor.
+    4. Instala la regla global sipe-brain-rules.md y los skills sipe-qa-executor y sipe-repo-orchestrator.
 #>
 param(
     [string]$ServerUrl = "https://C50QWFRESE1MEDI:5443"
@@ -38,8 +38,12 @@ if (Test-Path -LiteralPath $caCerLocal) {
 Write-Host "`n=== 1. Validando conectividad con SIPE Agent Brain ($healthUrl) ===" -ForegroundColor Cyan
 try {
     $health = Invoke-RestMethod -Uri $healthUrl -Method Get -TimeoutSec 10
-    Write-Host ("  [OK] Conectado vía HTTPS seguro a {0} / {1} | Proyectos: {2} | Repos: {3} | Prompts: {4} | Casos QA: {5}" -f `
-        $health.Servidor, $health.BaseDatos, $health.Proyectos, $health.Repositorios, $health.PromptsVigentes, $health.CasosQA) -ForegroundColor Green
+    if ($null -ne $health.Servidor) {
+        Write-Host ("  [OK] Conectado vía HTTPS seguro a {0} / {1} | Proyectos: {2} | Repos: {3} | Prompts: {4} | Casos QA: {5}" -f `
+            $health.Servidor, $health.BaseDatos, $health.Proyectos, $health.Repositorios, $health.PromptsVigentes, $health.CasosQA) -ForegroundColor Green
+    } else {
+        Write-Host ("  [OK] Conectado vía HTTPS seguro a {0} (status: {1})" -f $ServerUrl, $health.status) -ForegroundColor Green
+    }
 } catch {
     Write-Host "  [ERROR] No se pudo conectar a $healthUrl. Verifica VPN/red interna y puerto TCP 5443." -ForegroundColor Red
     throw
@@ -88,6 +92,15 @@ if (Test-Path -LiteralPath $srcSkillDir) {
     if (-not (Test-Path $dstSkillDir)) { New-Item -ItemType Directory -Path $dstSkillDir -Force | Out-Null }
     Copy-Item -Path "$srcSkillDir\*" -Destination $dstSkillDir -Recurse -Force
     Write-Host "  [OK] Skill y scripts instalados en $dstSkillDir" -ForegroundColor Green
+}
+
+Write-Host "`n=== 5. Instalando Agente Orquestador de Repositorios (skill sipe-repo-orchestrator) ===" -ForegroundColor Cyan
+$srcRepoSkillDir = Join-Path $PSScriptRoot "skills\sipe-repo-orchestrator"
+if (Test-Path -LiteralPath $srcRepoSkillDir) {
+    $dstRepoSkillDir = Join-Path $cfgDir "skills\sipe-repo-orchestrator"
+    if (-not (Test-Path $dstRepoSkillDir)) { New-Item -ItemType Directory -Path $dstRepoSkillDir -Force | Out-Null }
+    Copy-Item -Path "$srcRepoSkillDir\*" -Destination $dstRepoSkillDir -Recurse -Force
+    Write-Host "  [OK] Skill y script sincronizador instalados en $dstRepoSkillDir" -ForegroundColor Green
 }
 
 Write-Host "`n=== LISTO! ===" -ForegroundColor Yellow

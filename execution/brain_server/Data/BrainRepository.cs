@@ -220,14 +220,17 @@ INNER JOIN core.Proyecto p ON p.IdProyecto = s.IdProyecto
 WHERE p.CodigoProyecto = @CodigoProyecto
   AND (@TipoPrueba IS NULL OR c.TipoPrueba = @TipoPrueba)
   AND (@Criticidad IS NULL OR c.Criticidad = @Criticidad)
-  AND (@Texto IS NULL OR c.Escenario LIKE @Like OR c.NombreCaso LIKE @Like OR c.Modulo LIKE @Like OR c.Observaciones LIKE @Like)
+  AND (@Texto IS NULL OR c.Escenario LIKE @Like ESCAPE '\' OR c.NombreCaso LIKE @Like ESCAPE '\' OR c.Modulo LIKE @Like ESCAPE '\' OR c.Observaciones LIKE @Like ESCAPE '\')
 ORDER BY c.IdCaso;";
         cmd.Parameters.AddWithValue("@Top", Math.Clamp(top, 1, 200));
         cmd.Parameters.AddWithValue("@CodigoProyecto", codigoProyecto);
         cmd.Parameters.AddWithValue("@TipoPrueba", (object?)tipoPrueba ?? DBNull.Value);
         cmd.Parameters.AddWithValue("@Criticidad", (object?)criticidad ?? DBNull.Value);
         cmd.Parameters.AddWithValue("@Texto", (object?)texto ?? DBNull.Value);
-        cmd.Parameters.AddWithValue("@Like", string.IsNullOrWhiteSpace(texto) ? DBNull.Value : $"%{texto}%");
+        var escapedLike = string.IsNullOrWhiteSpace(texto)
+            ? null
+            : "%" + texto.Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_").Replace("[", "\\[") + "%";
+        cmd.Parameters.AddWithValue("@Like", (object?)escapedLike ?? DBNull.Value);
 
         await using var rdr = await cmd.ExecuteReaderAsync(ct);
         return await ReadAllRowsAsync(rdr, ct);
@@ -775,9 +778,16 @@ ORDER BY cfg.Ambiente, cfg.Componente, cfg.ClaveConfig;";
             {
                 bool isSecret = it.EsSecreto ||
                     it.ClaveConfig.Contains("PASS", StringComparison.OrdinalIgnoreCase) ||
+                    it.ClaveConfig.Contains("PWD", StringComparison.OrdinalIgnoreCase) ||
                     it.ClaveConfig.Contains("CLAVE", StringComparison.OrdinalIgnoreCase) ||
                     it.ClaveConfig.Contains("SECRET", StringComparison.OrdinalIgnoreCase) ||
-                    it.ClaveConfig.Contains("TOKEN", StringComparison.OrdinalIgnoreCase);
+                    it.ClaveConfig.Contains("TOKEN", StringComparison.OrdinalIgnoreCase) ||
+                    it.ClaveConfig.Contains("API_KEY", StringComparison.OrdinalIgnoreCase) ||
+                    it.ClaveConfig.Contains("APIKEY", StringComparison.OrdinalIgnoreCase) ||
+                    it.ClaveConfig.Contains("PRIVATE", StringComparison.OrdinalIgnoreCase) ||
+                    it.ClaveConfig.Contains("CERT", StringComparison.OrdinalIgnoreCase) ||
+                    it.ClaveConfig.Contains("CONN", StringComparison.OrdinalIgnoreCase) ||
+                    it.ClaveConfig.Contains("PAT", StringComparison.OrdinalIgnoreCase);
 
                 string? safeVal = isSecret ? null : (it.ValorConfig is null ? null : Trunc(it.ValorConfig, 500));
                 string? refVault = isSecret
@@ -1003,7 +1013,7 @@ SELECT * FROM qa.EjecucionPrueba WHERE IdEjecucion = @TargetId AND IdProyecto = 
 
 SELECT * FROM qa.ResultadoCasoEjecucion WHERE IdEjecucion = @TargetId ORDER BY IdResultado;
 
-SELECT Ambiente, Componente, ClaveConfig, ValorConfig, EsSecreto, ReferenciaVault, Observacion
+SELECT Ambiente, Componente, ClaveConfig, CASE WHEN EsSecreto = 1 THEN NULL ELSE ValorConfig END AS ValorConfig, EsSecreto, ReferenciaVault, Observacion
 FROM core.ConfiguracionAmbiente
 WHERE IdProyecto = @IdProj
 ORDER BY Ambiente, Componente, ClaveConfig;";
@@ -1022,7 +1032,429 @@ ORDER BY Ambiente, Componente, ClaveConfig;";
     }
 
     private static string Trunc(string s, int max) => s.Length > max ? s[..max] : s;
+
+    // ========================================================================
+    // PORTAL RBAC, AUTENTICACIÓN, GESTIÓN DE USUARIOS Y ELIMINACIÓN DE PROYECTO
+    // ========================================================================
+
+    public async Task EnsureInitialAdminPasswordAsync(string adminLogin, string initialPassword, CancellationToken ct = default)
+    {
+        await using var conn = await OpenAsync(ct);
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = @"
+IF COL_LENGTH('sec.Usuario', 'PasswordHash') IS NOT NULL
+BEGIN
+    UPDATE sec.Usuario
+    SET PasswordHash = @Hash, DebeCambiarClave = 1
+    WHERE LoginCorporativo = @Login AND (PasswordHash IS NULL OR LTRIM(RTRIM(PasswordHash)) = N'');
+END";
+        cmd.Parameters.AddWithValue("@Hash", SipeAgentBrain.Server.Services.PortalAuthService.HashPassword(initialPassword));
+        cmd.Parameters.AddWithValue("@Login", adminLogin);
+        await cmd.ExecuteNonQueryAsync(ct);
+    }
+
+    public async Task<(string? RawToken, PortalUserInfo? User, string? Error)> AuthenticatePortalUserAsync(string loginInput, string password, CancellationToken ct = default)
+    {
+        var clean = (loginInput ?? "").Trim();
+        if (string.IsNullOrWhiteSpace(clean) || string.IsNullOrWhiteSpace(password))
+            return (null, null, "Ingresa usuario y contraseña.");
+
+        await using var conn = await OpenAsync(ct);
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = @"
+SELECT TOP 1
+    u.IdUsuario,
+    u.LoginCorporativo,
+    u.NombreCompleto,
+    u.Correo,
+    u.Activo,
+    u.PasswordHash,
+    u.DebeCambiarClave,
+    CASE
+        WHEN EXISTS (
+            SELECT 1 FROM sec.UsuarioProyectoRol upr
+            INNER JOIN sec.Rol r ON r.IdRol = upr.IdRol
+            WHERE upr.IdUsuario = u.IdUsuario AND upr.Activo = 1 AND r.CodigoRol = 'ADMIN'
+        ) THEN 'ADMIN'
+        ELSE 'VIEWER'
+    END AS CodigoRol
+FROM sec.Usuario u
+WHERE LOWER(u.LoginCorporativo) = LOWER(@Login)
+   OR LOWER(u.LoginCorporativo) = LOWER(N'DOMSIPECOM\' + @Login)
+   OR (u.Correo IS NOT NULL AND LOWER(u.Correo) = LOWER(@Login));";
+        cmd.Parameters.AddWithValue("@Login", clean);
+
+        await using var rdr = await cmd.ExecuteReaderAsync(ct);
+        var row = (await ReadAllRowsAsync(rdr, ct)).FirstOrDefault();
+        await rdr.CloseAsync();
+
+        if (row is null)
+            return (null, null, "Usuario o contraseña incorrectos.");
+
+        if (row["Activo"] is not true)
+            return (null, null, "Tu cuenta está desactivada. Contacta al Administrador.");
+
+        var storedHash = row["PasswordHash"]?.ToString();
+        if (!SipeAgentBrain.Server.Services.PortalAuthService.VerifyPassword(password, storedHash))
+            return (null, null, "Usuario o contraseña incorrectos.");
+
+        var idUsuario = Convert.ToInt32(row["IdUsuario"]);
+        var (rawToken, tokenHash) = SipeAgentBrain.Server.Services.PortalAuthService.GenerateSessionToken();
+
+        await using var ins = conn.CreateCommand();
+        ins.CommandText = @"
+INSERT INTO sec.SesionPortal (TokenHash, IdUsuario, FechaExpiracionUtc, Revocada)
+VALUES (@Hash, @IdUsuario, DATEADD(HOUR, 12, SYSUTCDATETIME()), 0);";
+        ins.Parameters.AddWithValue("@Hash", tokenHash);
+        ins.Parameters.AddWithValue("@IdUsuario", idUsuario);
+        await ins.ExecuteNonQueryAsync(ct);
+
+        var rol = row["CodigoRol"]?.ToString() ?? "VIEWER";
+        var user = new PortalUserInfo(
+            idUsuario,
+            row["LoginCorporativo"]?.ToString() ?? clean,
+            row["NombreCompleto"]?.ToString() ?? clean,
+            row["Correo"]?.ToString(),
+            rol,
+            string.Equals(rol, "ADMIN", StringComparison.OrdinalIgnoreCase),
+            row["DebeCambiarClave"] is true);
+
+        return (rawToken, user, null);
+    }
+
+    public async Task<PortalUserInfo?> GetSessionUserAsync(string? rawToken, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(rawToken)) return null;
+        var tokenHash = SipeAgentBrain.Server.Services.PortalAuthService.HashToken(rawToken);
+
+        await using var conn = await OpenAsync(ct);
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = @"
+SELECT TOP 1
+    u.IdUsuario,
+    u.LoginCorporativo,
+    u.NombreCompleto,
+    u.Correo,
+    u.DebeCambiarClave,
+    CASE
+        WHEN EXISTS (
+            SELECT 1 FROM sec.UsuarioProyectoRol upr
+            INNER JOIN sec.Rol r ON r.IdRol = upr.IdRol
+            WHERE upr.IdUsuario = u.IdUsuario AND upr.Activo = 1 AND r.CodigoRol = 'ADMIN'
+        ) THEN 'ADMIN'
+        ELSE 'VIEWER'
+    END AS CodigoRol
+FROM sec.SesionPortal s
+INNER JOIN sec.Usuario u ON u.IdUsuario = s.IdUsuario
+WHERE s.TokenHash = @Hash
+  AND s.Revocada = 0
+  AND s.FechaExpiracionUtc > SYSUTCDATETIME()
+  AND u.Activo = 1;";
+        cmd.Parameters.AddWithValue("@Hash", tokenHash);
+
+        await using var rdr = await cmd.ExecuteReaderAsync(ct);
+        var row = (await ReadAllRowsAsync(rdr, ct)).FirstOrDefault();
+        if (row is null) return null;
+
+        var rol = row["CodigoRol"]?.ToString() ?? "VIEWER";
+        return new PortalUserInfo(
+            Convert.ToInt32(row["IdUsuario"]),
+            row["LoginCorporativo"]?.ToString() ?? "",
+            row["NombreCompleto"]?.ToString() ?? "",
+            row["Correo"]?.ToString(),
+            rol,
+            string.Equals(rol, "ADMIN", StringComparison.OrdinalIgnoreCase),
+            row["DebeCambiarClave"] is true);
+    }
+
+    public async Task RevokeSessionAsync(string? rawToken, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(rawToken)) return;
+        var tokenHash = SipeAgentBrain.Server.Services.PortalAuthService.HashToken(rawToken);
+        await using var conn = await OpenAsync(ct);
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = "UPDATE sec.SesionPortal SET Revocada = 1 WHERE TokenHash = @Hash;";
+        cmd.Parameters.AddWithValue("@Hash", tokenHash);
+        await cmd.ExecuteNonQueryAsync(ct);
+    }
+
+    public async Task<(bool Ok, string? Error)> ChangeOwnPasswordAsync(int idUsuario, string currentPassword, string newPassword, CancellationToken ct = default)
+    {
+        var (valid, err) = SipeAgentBrain.Server.Services.PortalAuthService.ValidatePasswordPolicy(newPassword);
+        if (!valid)
+            return (false, err);
+
+        await using var conn = await OpenAsync(ct);
+        await using var getCmd = conn.CreateCommand();
+        getCmd.CommandText = "SELECT PasswordHash FROM sec.Usuario WHERE IdUsuario = @Id AND Activo = 1;";
+        getCmd.Parameters.AddWithValue("@Id", idUsuario);
+        var stored = (await getCmd.ExecuteScalarAsync(ct))?.ToString();
+
+        if (!SipeAgentBrain.Server.Services.PortalAuthService.VerifyPassword(currentPassword, stored))
+            return (false, "La contraseña actual es incorrecta.");
+
+        var newHash = SipeAgentBrain.Server.Services.PortalAuthService.HashPassword(newPassword);
+        await using var upd = conn.CreateCommand();
+        upd.CommandText = @"
+UPDATE sec.Usuario SET PasswordHash = @Hash, DebeCambiarClave = 0 WHERE IdUsuario = @Id;
+UPDATE sec.SesionPortal SET Revocada = 1 WHERE IdUsuario = @Id;";
+        upd.Parameters.AddWithValue("@Hash", newHash);
+        upd.Parameters.AddWithValue("@Id", idUsuario);
+        await upd.ExecuteNonQueryAsync(ct);
+        return (true, null);
+    }
+
+    public async Task<List<Dictionary<string, object?>>> ListPortalUsersAsync(CancellationToken ct = default)
+    {
+        await using var conn = await OpenAsync(ct);
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = @"
+SELECT
+    u.IdUsuario,
+    u.LoginCorporativo,
+    u.NombreCompleto,
+    u.Correo,
+    u.AuthProvider,
+    u.Activo,
+    u.DebeCambiarClave,
+    CAST(CASE WHEN u.PasswordHash IS NOT NULL AND LTRIM(RTRIM(u.PasswordHash)) <> N'' THEN 1 ELSE 0 END AS BIT) AS TieneAccesoPortal,
+    CASE
+        WHEN EXISTS (
+            SELECT 1 FROM sec.UsuarioProyectoRol upr
+            INNER JOIN sec.Rol r ON r.IdRol = upr.IdRol
+            WHERE upr.IdUsuario = u.IdUsuario AND upr.Activo = 1 AND r.CodigoRol = 'ADMIN'
+        ) THEN 'ADMIN'
+        ELSE 'VIEWER'
+    END AS CodigoRol,
+    u.FechaCreacionUtc
+FROM sec.Usuario u
+WHERE u.AuthProvider <> 'SYSTEM'
+ORDER BY CASE WHEN EXISTS (
+            SELECT 1 FROM sec.UsuarioProyectoRol upr
+            INNER JOIN sec.Rol r ON r.IdRol = upr.IdRol
+            WHERE upr.IdUsuario = u.IdUsuario AND upr.Activo = 1 AND r.CodigoRol = 'ADMIN'
+        ) THEN 0 ELSE 1 END, u.LoginCorporativo;";
+        await using var rdr = await cmd.ExecuteReaderAsync(ct);
+        return await ReadAllRowsAsync(rdr, ct);
+    }
+
+    public async Task<Dictionary<string, object?>> CreatePortalUserAsync(
+        string loginCorporativo, string nombreCompleto, string? correo, string codigoRol, string password, string actorLogin, CancellationToken ct = default)
+    {
+        var login = (loginCorporativo ?? "").Trim();
+        var nombre = (nombreCompleto ?? "").Trim();
+        var rol = string.Equals(codigoRol, "ADMIN", StringComparison.OrdinalIgnoreCase) ? "ADMIN" : "VIEWER";
+        if (string.IsNullOrWhiteSpace(login) || string.IsNullOrWhiteSpace(nombre))
+            throw new ArgumentException("LoginCorporativo y NombreCompleto son obligatorios.");
+        var (pwdOk, pwdErr) = SipeAgentBrain.Server.Services.PortalAuthService.ValidatePasswordPolicy(password);
+        if (!pwdOk)
+            throw new ArgumentException(pwdErr);
+
+        var pwdHash = SipeAgentBrain.Server.Services.PortalAuthService.HashPassword(password);
+
+        await using var conn = await OpenAsync(ct);
+        await using var tx = (SqlTransaction)await conn.BeginTransactionAsync(ct);
+        try
+        {
+            await using var cmd = conn.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText = @"
+DECLARE @IdActor INT = (SELECT TOP 1 IdUsuario FROM sec.Usuario WHERE LoginCorporativo = @ActorLogin);
+DECLARE @IdUser INT = (SELECT TOP 1 IdUsuario FROM sec.Usuario WHERE LOWER(LoginCorporativo) = LOWER(@Login));
+
+IF @IdUser IS NULL
+BEGIN
+    INSERT INTO sec.Usuario (LoginCorporativo, NombreCompleto, Correo, AuthProvider, Activo, PasswordHash, DebeCambiarClave)
+    VALUES (@Login, @Nombre, @Correo, 'ACTIVE_DIRECTORY', 1, @Hash, 1);
+    SET @IdUser = SCOPE_IDENTITY();
+END
+ELSE
+BEGIN
+    UPDATE sec.Usuario
+    SET NombreCompleto = @Nombre,
+        Correo = COALESCE(@Correo, Correo),
+        Activo = 1,
+        PasswordHash = @Hash,
+        DebeCambiarClave = 1
+    WHERE IdUsuario = @IdUser;
+END
+
+DECLARE @IdRol INT = (SELECT IdRol FROM sec.Rol WHERE CodigoRol = @Rol);
+UPDATE sec.UsuarioProyectoRol SET Activo = 0 WHERE IdUsuario = @IdUser AND IdProyecto IS NULL;
+
+IF EXISTS (SELECT 1 FROM sec.UsuarioProyectoRol WHERE IdUsuario = @IdUser AND IdRol = @IdRol AND IdProyecto IS NULL)
+    UPDATE sec.UsuarioProyectoRol SET Activo = 1 WHERE IdUsuario = @IdUser AND IdRol = @IdRol AND IdProyecto IS NULL;
+ELSE
+    INSERT INTO sec.UsuarioProyectoRol (IdUsuario, IdRol, IdProyecto, Activo) VALUES (@IdUser, @IdRol, NULL, 1);
+
+INSERT INTO sec.AuditoriaEvento (IdUsuario, IdProyecto, Origen, Entidad, IdEntidad, Accion, Resumen)
+VALUES (@IdActor, NULL, 'WEB', 'sec.Usuario', CAST(@IdUser AS VARCHAR(80)), 'INSERT', N'Acceso Portal otorgado a ' + @Login + N' con rol ' + @Rol);
+
+SELECT @IdUser AS IdUsuario, @Login AS LoginCorporativo, @Rol AS CodigoRol;";
+            cmd.Parameters.AddWithValue("@ActorLogin", actorLogin);
+            cmd.Parameters.AddWithValue("@Login", Trunc(login, 150));
+            cmd.Parameters.AddWithValue("@Nombre", Trunc(nombre, 150));
+            cmd.Parameters.AddWithValue("@Correo", string.IsNullOrWhiteSpace(correo) ? DBNull.Value : Trunc(correo.Trim(), 150));
+            cmd.Parameters.AddWithValue("@Hash", pwdHash);
+            cmd.Parameters.AddWithValue("@Rol", rol);
+
+            await using var rdr = await cmd.ExecuteReaderAsync(ct);
+            var row = (await ReadAllRowsAsync(rdr, ct)).First();
+            await rdr.CloseAsync();
+            await tx.CommitAsync(ct);
+            return row;
+        }
+        catch { await tx.RollbackAsync(ct); throw; }
+    }
+
+    public async Task<Dictionary<string, object?>> UpdatePortalUserAsync(
+        int idUsuario, string? nombreCompleto, string? correo, string? codigoRol, bool? activo, string? newPassword, string actorLogin, CancellationToken ct = default)
+    {
+        if (!string.IsNullOrWhiteSpace(newPassword))
+        {
+            var (pwdOk, pwdErr) = SipeAgentBrain.Server.Services.PortalAuthService.ValidatePasswordPolicy(newPassword);
+            if (!pwdOk)
+                throw new ArgumentException(pwdErr);
+        }
+
+        var rol = string.IsNullOrWhiteSpace(codigoRol)
+            ? null
+            : (string.Equals(codigoRol, "ADMIN", StringComparison.OrdinalIgnoreCase) ? "ADMIN" : "VIEWER");
+
+        var pwdHash = string.IsNullOrWhiteSpace(newPassword)
+            ? null
+            : SipeAgentBrain.Server.Services.PortalAuthService.HashPassword(newPassword);
+
+        await using var conn = await OpenAsync(ct);
+        await using var tx = (SqlTransaction)await conn.BeginTransactionAsync(ct);
+        try
+        {
+            // Protección: no permitir dejar el sistema sin al menos 1 ADMIN activo
+            if (activo == false || string.Equals(rol, "VIEWER", StringComparison.OrdinalIgnoreCase))
+            {
+                await using var chk = conn.CreateCommand();
+                chk.Transaction = tx;
+                chk.CommandText = @"
+SELECT COUNT(DISTINCT u.IdUsuario)
+FROM sec.Usuario u
+INNER JOIN sec.UsuarioProyectoRol upr ON upr.IdUsuario = u.IdUsuario AND upr.Activo = 1
+INNER JOIN sec.Rol r ON r.IdRol = upr.IdRol AND r.CodigoRol = 'ADMIN'
+WHERE u.Activo = 1 AND u.IdUsuario <> @IdUser;";
+                chk.Parameters.AddWithValue("@IdUser", idUsuario);
+                var otherAdmins = Convert.ToInt32(await chk.ExecuteScalarAsync(ct));
+                if (otherAdmins == 0)
+                    throw new InvalidOperationException("No puedes desactivar ni degradar al único Administrador activo del portal.");
+            }
+
+            await using var cmd = conn.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText = @"
+DECLARE @IdActor INT = (SELECT TOP 1 IdUsuario FROM sec.Usuario WHERE LoginCorporativo = @ActorLogin);
+DECLARE @Login NVARCHAR(150) = (SELECT LoginCorporativo FROM sec.Usuario WHERE IdUsuario = @IdUser);
+IF @Login IS NULL THROW 50004, 'Usuario no encontrado.', 1;
+
+UPDATE sec.Usuario
+SET NombreCompleto   = COALESCE(@Nombre, NombreCompleto),
+    Correo           = COALESCE(@Correo, Correo),
+    Activo           = COALESCE(@Activo, Activo),
+    PasswordHash     = COALESCE(@Hash, PasswordHash),
+    DebeCambiarClave = CASE WHEN @Hash IS NOT NULL THEN 1 ELSE DebeCambiarClave END
+WHERE IdUsuario = @IdUser;
+
+IF @Rol IS NOT NULL
+BEGIN
+    DECLARE @IdRol INT = (SELECT IdRol FROM sec.Rol WHERE CodigoRol = @Rol);
+    UPDATE sec.UsuarioProyectoRol SET Activo = 0 WHERE IdUsuario = @IdUser AND IdProyecto IS NULL;
+    IF EXISTS (SELECT 1 FROM sec.UsuarioProyectoRol WHERE IdUsuario = @IdUser AND IdRol = @IdRol AND IdProyecto IS NULL)
+        UPDATE sec.UsuarioProyectoRol SET Activo = 1 WHERE IdUsuario = @IdUser AND IdRol = @IdRol AND IdProyecto IS NULL;
+    ELSE
+        INSERT INTO sec.UsuarioProyectoRol (IdUsuario, IdRol, IdProyecto, Activo) VALUES (@IdUser, @IdRol, NULL, 1);
+END
+
+IF @Activo = 0 OR @Hash IS NOT NULL
+    UPDATE sec.SesionPortal SET Revocada = 1 WHERE IdUsuario = @IdUser;
+
+INSERT INTO sec.AuditoriaEvento (IdUsuario, IdProyecto, Origen, Entidad, IdEntidad, Accion, Resumen)
+VALUES (@IdActor, NULL, 'WEB', 'sec.Usuario', CAST(@IdUser AS VARCHAR(80)), 'UPDATE', N'Usuario actualizado: ' + @Login + COALESCE(N' | Rol: ' + @Rol, N'') + CASE WHEN @Activo = 0 THEN N' | DESACTIVADO' WHEN @Activo = 1 THEN N' | ACTIVO' ELSE N'' END);
+
+SELECT @IdUser AS IdUsuario, @Login AS LoginCorporativo;";
+            cmd.Parameters.AddWithValue("@ActorLogin", actorLogin);
+            cmd.Parameters.AddWithValue("@IdUser", idUsuario);
+            cmd.Parameters.AddWithValue("@Nombre", string.IsNullOrWhiteSpace(nombreCompleto) ? DBNull.Value : Trunc(nombreCompleto.Trim(), 150));
+            cmd.Parameters.AddWithValue("@Correo", string.IsNullOrWhiteSpace(correo) ? DBNull.Value : Trunc(correo.Trim(), 150));
+            cmd.Parameters.AddWithValue("@Activo", activo.HasValue ? activo.Value : DBNull.Value);
+            cmd.Parameters.AddWithValue("@Hash", (object?)pwdHash ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("@Rol", (object?)rol ?? DBNull.Value);
+
+            await using var rdr = await cmd.ExecuteReaderAsync(ct);
+            var row = (await ReadAllRowsAsync(rdr, ct)).First();
+            await rdr.CloseAsync();
+            await tx.CommitAsync(ct);
+            return row;
+        }
+        catch { await tx.RollbackAsync(ct); throw; }
+    }
+
+    public async Task<Dictionary<string, object?>> DeleteProjectAsync(string codigoProyecto, string actorLogin, CancellationToken ct = default)
+    {
+        await using var conn = await OpenAsync(ct);
+        await using var tx = (SqlTransaction)await conn.BeginTransactionAsync(ct);
+        try
+        {
+            await using var cmd = conn.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText = @"
+DECLARE @IdProyecto INT = (SELECT IdProyecto FROM core.Proyecto WHERE CodigoProyecto = @Cod);
+IF @IdProyecto IS NULL THROW 50004, 'Proyecto no encontrado.', 1;
+
+DECLARE @NombreApp NVARCHAR(150) = (SELECT NombreAplicacion FROM core.Proyecto WHERE IdProyecto = @IdProyecto);
+DECLARE @IdActor INT = (SELECT TOP 1 IdUsuario FROM sec.Usuario WHERE LoginCorporativo = @ActorLogin);
+
+IF OBJECT_ID(N'qa.ResultadoCasoEjecucion', N'U') IS NOT NULL
+    DELETE FROM qa.ResultadoCasoEjecucion
+    WHERE IdEjecucion IN (SELECT IdEjecucion FROM qa.EjecucionPrueba WHERE IdProyecto = @IdProyecto)
+       OR IdCaso IN (SELECT IdCaso FROM qa.CasoPrueba WHERE IdSuite IN (SELECT IdSuite FROM qa.SuitePrueba WHERE IdProyecto = @IdProyecto));
+
+IF OBJECT_ID(N'qa.EjecucionPrueba', N'U') IS NOT NULL
+    DELETE FROM qa.EjecucionPrueba WHERE IdProyecto = @IdProyecto;
+
+DELETE FROM qa.ChecklistOperativo WHERE IdSuite IN (SELECT IdSuite FROM qa.SuitePrueba WHERE IdProyecto = @IdProyecto);
+DELETE FROM qa.CasoPrueba WHERE IdSuite IN (SELECT IdSuite FROM qa.SuitePrueba WHERE IdProyecto = @IdProyecto);
+DELETE FROM qa.SuitePrueba WHERE IdProyecto = @IdProyecto;
+
+DELETE FROM ops.IncidenteHallazgo
+WHERE IdIncidente IN (SELECT IdIncidente FROM ops.IncidenteRCA WHERE IdProyecto = @IdProyecto)
+   OR IdHallazgo IN (SELECT IdHallazgo FROM brain.HallazgoTecnico WHERE IdProyecto = @IdProyecto);
+
+DELETE FROM ops.IncidenteRCA WHERE IdProyecto = @IdProyecto;
+DELETE FROM brain.HallazgoTecnico WHERE IdProyecto = @IdProyecto;
+DELETE FROM brain.Aprendizaje WHERE IdProyecto = @IdProyecto;
+DELETE FROM brain.Directiva WHERE IdProyecto = @IdProyecto;
+DELETE FROM core.ConfiguracionAmbiente WHERE IdProyecto = @IdProyecto;
+DELETE FROM core.Repositorio WHERE IdProyecto = @IdProyecto;
+UPDATE prompt.PromptMaestro SET IdProyecto = NULL WHERE IdProyecto = @IdProyecto;
+DELETE FROM sec.UsuarioProyectoRol WHERE IdProyecto = @IdProyecto;
+UPDATE sec.AuditoriaEvento SET IdProyecto = NULL WHERE IdProyecto = @IdProyecto;
+DELETE FROM core.Proyecto WHERE IdProyecto = @IdProyecto;
+
+INSERT INTO sec.AuditoriaEvento (IdUsuario, IdProyecto, Origen, Entidad, IdEntidad, Accion, Resumen)
+VALUES (@IdActor, NULL, 'WEB', 'core.Proyecto', @Cod, 'DELETE', N'Proyecto eliminado desde Portal por ADMIN: ' + @Cod + N' (' + ISNULL(@NombreApp, N'') + N')');
+
+SELECT @Cod AS CodigoProyecto, @NombreApp AS NombreAplicacion, CAST(1 AS BIT) AS Eliminado;";
+            cmd.Parameters.AddWithValue("@Cod", codigoProyecto);
+            cmd.Parameters.AddWithValue("@ActorLogin", actorLogin);
+
+            await using var rdr = await cmd.ExecuteReaderAsync(ct);
+            var row = (await ReadAllRowsAsync(rdr, ct)).First();
+            await rdr.CloseAsync();
+            await tx.CommitAsync(ct);
+            return row;
+        }
+        catch { await tx.RollbackAsync(ct); throw; }
+    }
 }
+
+public record PortalUserInfo(int IdUsuario, string LoginCorporativo, string NombreCompleto, string? Correo, string CodigoRol, bool EsAdmin, bool DebeCambiarClave);
 
 public record RepoItemInput(string NombreRepo, string? TipoCapa, string? RamaActiva, string? UltimoCommitHash, string? UltimoCommitMensaje, int? TotalArchivos, string? RamasNoFusionadasJson);
 public record QaCaseInput(string CodigoTC, string Escenario, string? NombreCaso, string? TipoCaso, string? TipoPrueba, string? Modulo, string? Criticidad, string? TipoUsuario, string? EstadoCaso, string? Pasos, string? Validaciones, string? ResultadoEsperado, string? Observaciones, bool EsNuevo = true, bool EsAutomatizable = true, string? HerramientaAuto = null, bool EsCarga = false);

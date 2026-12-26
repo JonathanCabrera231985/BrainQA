@@ -47,6 +47,35 @@ body {
 .btn-secondary:hover { border-color: var(--primary); }
 .btn-success { background: var(--success); color: #042f2e; }
 .btn-success:hover { filter: brightness(1.08); }
+.btn-danger { background: rgba(239, 68, 68, 0.2); color: #fca5a5; border-color: rgba(239, 68, 68, 0.45); }
+.btn-danger:hover { background: var(--danger); color: #fff; }
+.btn-sm { padding: 4px 9px; font-size: 11.5px; border-radius: 7px; }
+
+.user-session {
+  display: inline-flex; align-items: center; gap: 8px; padding: 6px 12px; border-radius: 10px;
+  background: rgba(30, 41, 59, 0.85); border: 1px solid var(--border); font-size: 12.5px; font-weight: 600;
+}
+.b-admin { background: rgba(139, 92, 246, 0.25); color: #ddd6fe; border: 1px solid rgba(139, 92, 246, 0.45); }
+.b-viewer { background: rgba(16, 185, 129, 0.2); color: #6ee7b7; border: 1px solid rgba(16, 185, 129, 0.35); }
+
+.login-overlay {
+  position: fixed; inset: 0; background: radial-gradient(circle at top left, #172554 0%, #0b1220 65%);
+  display: flex; align-items: center; justify-content: center; z-index: 100; padding: 20px;
+}
+.login-card {
+  width: min(420px, 100%); background: rgba(15, 23, 42, 0.92); border: 1px solid rgba(59, 130, 246, 0.35);
+  border-radius: 16px; padding: 26px 24px; box-shadow: 0 25px 60px rgba(0, 0, 0, 0.6);
+}
+.login-brand { display: flex; align-items: center; gap: 12px; }
+.login-brand h2 { font-size: 20px; font-weight: 700; }
+.login-error {
+  background: rgba(239, 68, 68, 0.16); border: 1px solid rgba(239, 68, 68, 0.45);
+  color: #fecaca; padding: 8px 10px; border-radius: 8px; font-size: 12.5px;
+}
+.change-pass-banner {
+  background: rgba(245, 158, 11, 0.14); border-bottom: 1px solid rgba(245, 158, 11, 0.35);
+  color: #fde68a; padding: 8px 28px; font-size: 12.5px; display: flex; align-items: center; justify-content: center; gap: 14px;
+}
 
 .container { max-width: 1480px; margin: 0 auto; padding: 22px 28px 40px; }
 

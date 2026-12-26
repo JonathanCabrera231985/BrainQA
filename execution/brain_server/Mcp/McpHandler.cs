@@ -48,9 +48,23 @@ public sealed class McpHandler
                 _ => MakeError(id, -32601, $"Method not found: {method}")
             };
         }
+        catch (ArgumentException ex)
+        {
+            return MakeError(id, -32602, ex.Message);
+        }
+        catch (InvalidOperationException ex)
+        {
+            Console.Error.WriteLine($"[MCP] InvalidOperationException on '{method}': {ex}");
+            return MakeError(id, -32000, ex.Message.StartsWith("Unknown tool:", StringComparison.OrdinalIgnoreCase)
+                || ex.Message.StartsWith("No existe", StringComparison.OrdinalIgnoreCase)
+                || ex.Message.StartsWith("Proyecto '", StringComparison.OrdinalIgnoreCase)
+                ? ex.Message
+                : "La operación MCP no pudo completarse.");
+        }
         catch (Exception ex)
         {
-            return MakeError(id, -32000, ex.Message);
+            Console.Error.WriteLine($"[MCP] Unexpected error on '{method}': {ex}");
+            return MakeError(id, -32000, "Error interno procesando la solicitud MCP.");
         }
     }
 

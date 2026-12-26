@@ -4,9 +4,33 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>SIPE Agent Brain — Portal Corporativo QA & Ingeniería</title>
-  <link rel="stylesheet" href="styles.css?v=20261224" />
+  <link rel="stylesheet" href="styles.css?v=20261225sec" />
 </head>
 <body>
+  <!-- Pantalla de Inicio de Sesión -->
+  <div id="loginOverlay" class="login-overlay hidden">
+    <div class="login-card">
+      <div class="login-brand">
+        <div class="logo">🧠</div>
+        <div>
+          <h2>SIPE Agent Brain</h2>
+          <p class="subtitle">Portal Corporativo QA &amp; Ingeniería</p>
+        </div>
+      </div>
+      <form id="frmLogin" class="form-grid" style="margin-top:16px">
+        <label>Usuario corporativo o correo
+          <input id="loginUser" name="login" type="text" placeholder="DOMSIPECOM\usuario o usuario" autocomplete="username" required />
+        </label>
+        <label>Contraseña
+          <input id="loginPass" name="password" type="password" placeholder="••••••••" autocomplete="current-password" required />
+        </label>
+        <div id="loginError" class="login-error hidden"></div>
+        <button type="submit" id="btnLoginSubmit" class="btn btn-primary" style="justify-content:center;padding:10px">🔐 Ingresar al Portal</button>
+      </form>
+      <p class="subtitle" style="margin-top:14px;text-align:center">¿Necesitas acceso? Solicita al Administrador tu cuenta con Rol de Vista.</p>
+    </div>
+  </div>
+
   <header class="topbar">
     <div class="brand">
       <div class="logo">🧠</div>
@@ -16,16 +40,24 @@
       </div>
     </div>
     <div class="topbar-actions">
-      <label class="user-badge" title="Usuario registrado en auditoría (X-User-Login)">
-        <span>👤</span>
-        <input id="userLoginInput" type="text" placeholder="DOMSIPECOM\usuario" />
-      </label>
+      <div id="userSessionBox" class="user-session hidden">
+        <span id="userDisplayName"></span>
+        <span id="userRoleBadge" class="badge"></span>
+      </div>
       <button id="btnWiki" class="btn btn-secondary">📚 Wiki &amp; Guías</button>
       <button id="btnPromptsGlobal" class="btn btn-secondary">📜 Prompts Maestros</button>
       <button id="btnAudit" class="btn btn-secondary">🛡️ Auditoría</button>
-      <button id="btnNewLearning" class="btn btn-primary">+ Aprendizaje</button>
+      <button id="btnManageUsers" class="btn btn-secondary hidden">👥 Usuarios</button>
+      <button id="btnNewLearning" class="btn btn-primary hidden">+ Aprendizaje</button>
+      <button id="btnChangePass" class="btn btn-secondary hidden" title="Cambiar mi contraseña">🔑</button>
+      <button id="btnLogout" class="btn btn-secondary hidden" title="Cerrar sesión">🚪 Salir</button>
     </div>
   </header>
+
+  <div id="changePassBanner" class="change-pass-banner hidden">
+    <span>⚠️ Estás usando una contraseña temporal. Te recomendamos cambiarla ahora.</span>
+    <button id="btnBannerChangePass" class="btn btn-secondary" style="padding:4px 10px;font-size:12px">Cambiar contraseña</button>
+  </div>
 
   <main class="container">
     <div id="portfolioView">
@@ -58,8 +90,9 @@
             <p id="projMeta" class="subtitle">Explora repositorios, directivas, hallazgos, casos QA y RCAs desde SQL Server.</p>
           </div>
           <div class="detail-actions">
-            <a id="btnExportExcel" class="btn btn-success hidden" target="_blank">⬇️ Exportar Matriz .xlsx</a>
+            <a id="btnExportExcel" class="btn btn-success hidden" target="_blank" rel="noopener noreferrer">⬇️ Exportar Matriz .xlsx</a>
             <button id="btnNewFinding" class="btn btn-secondary hidden">+ Hallazgo BUG</button>
+            <button id="btnDeleteProject" class="btn btn-danger hidden">🗑️ Eliminar Proyecto</button>
           </div>
         </div>
 
@@ -94,7 +127,7 @@
   </div>
 
   <div id="toast" class="toast hidden"></div>
-  <script src="wiki.js?v=20261224"></script>
-  <script src="app.js?v=20261224"></script>
+  <script src="wiki.js?v=20261225sec"></script>
+  <script src="app.js?v=20261225sec"></script>
 </body>
 </html>

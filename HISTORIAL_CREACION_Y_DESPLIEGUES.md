@@ -72,6 +72,14 @@ Este documento consolida toda la trazabilidad técnica desde la concepción de *
   - Se agregaron encabezados de seguridad (`HSTS`, `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`) y redirección automática de navegadores desde HTTP `:5180` hacia HTTPS `:5443`.
   - Se exportó `sipecom-brain-root-ca.cer` al kit de onboarding e instalador 1-clic (`configurar_mcp_equipo.ps1`) para confianza automática en los equipos del equipo.
 
+### Fase 8 — Ciclo AgentOps de 6 Etapas, Orquestador de Repositorios y Endurecimiento de Portal (`2026-12-25`)
+> **Estado:** Documentación y arquitectura completadas; endurecimiento del portal e integración del skill `sipe-repo-orchestrator` en curso de validación antes de despliegue productivo. *(No se registran resultados de pruebas ni despliegue en `C50QWFRESE1MEDI` hasta completar verificación independiente.)*
+- **Directiva de AgentOps (`6 Etapas`):** Se creó [agentops_ciclo_6_etapas.md](file:///C:/Users/jcabrera/BrainSipecom/directives/agentops_ciclo_6_etapas.md) definiendo el ciclo cerrado (*Diseño y Planificación → Desarrollo e Ingeniería de Prompts → Pruebas y Evaluación → Despliegue y Publicación → Monitoreo y Observabilidad → Mejora Continua y Gobernanza*), diagrama Mermaid, *Quality Gates*, KPIs, responsables y checklist operativo.
+- **Migración RBAC del Portal (`04`):** Se documentó la referencia a [04_SIPE_AGENT_BRAIN_PORTAL_RBAC.sql](file:///C:/Users/jcabrera/BrainSipecom/execution/brain_db/04_SIPE_AGENT_BRAIN_PORTAL_RBAC.sql) (`sec.SesionPortal`, `PasswordHash` PBKDF2-SHA256 y roles `ADMIN` / `VIEWER`).
+- **Endurecimiento de Seguridad del Portal Web (En validación):** Auditoría OWASP ejecutada sobre `execution/brain_server/` (`SEC-01..SEC-20`) cubriendo autenticación/RBAC en endpoints REST y `/mcp`, eliminación de clave por defecto embebida, protección XSS/CSRF, rate limiting, CORS estricto, cabeceras de seguridad (CSP, `Permissions-Policy`, `Cache-Control: no-store`), política de contraseñas y enmascaramiento de secretos.
+- **Agente / Skill `sipe-repo-orchestrator` (En validación):** Incorporación del skill reutilizable en `execution/brain_onboarding/skills/sipe-repo-orchestrator/` para sustituir los scripts heredados `ExtraccionDeRepositorio.ps1` por proyecto, con actualización de `configurar_mcp_equipo.ps1`, `sipe-brain-rules.md` y `README_EQUIPO.md`.
+- **Documentación Operativa:** Se actualizó [README.md](file:///C:/Users/jcabrera/BrainSipecom/README.md) para reflejar el portal endurecido (`RBAC ADMIN/VIEWER`), `sipe-repo-orchestrator`, la migración `04` y la directiva de las 6 etapas de AgentOps.
+
 ---
 
 ## 3. Catálogo de los 18 Tools MCP Activos (`http://C50QWFRESE1MEDI:5180/mcp`)

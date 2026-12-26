@@ -1,4 +1,5 @@
 const state = {
+  user: null,
   projects: [],
   selectedCode: null,
   brain: null,
@@ -11,8 +12,8 @@ const state = {
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, m => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[m]));
 
-function getLogin() {
-  return $('userLoginInput').value.trim() || 'DOMSIPECOM\\jcabrera';
+function isAdmin() {
+  return Boolean(state.user && state.user.esAdmin);
 }
 
 function showToast(msg, isErr = false) {
@@ -21,21 +22,69 @@ function showToast(msg, isErr = false) {
   t.style.background = isErr ? '#ef4444' : '#10b981';
   t.style.color = isErr ? '#fff' : '#042f2e';
   t.classList.remove('hidden');
-  setTimeout(() => t.classList.add('hidden'), 3200);
+  setTimeout(() => t.classList.add('hidden'), 3400);
 }
 
 async function api(path, opts = {}) {
-  const headers = { 'X-User-Login': getLogin(), ...(opts.headers || {}) };
+  const headers = { 'X-Requested-With': 'fetch', ...(opts.headers || {}) };
   if (opts.body && !headers['Content-Type']) headers['Content-Type'] = 'application/json';
-  const res = await fetch(path, { ...opts, headers });
-  if (!res.ok) throw new Error(`HTTP ${res.status}: ${await res.text()}`);
+  const res = await fetch(path, { credentials: 'same-origin', ...opts, headers });
+  if (res.status === 401 && !path.startsWith('/api/auth/')) {
+    showLoginScreen();
+    throw new Error('Sesión expirada. Inicia sesión nuevamente.');
+  }
+  if (!res.ok) {
+    let msg = `HTTP ${res.status}`;
+    try {
+      const data = await res.json();
+      if (data && data.error) msg = data.error;
+    } catch {
+      const txt = await res.text();
+      if (txt) msg = txt;
+    }
+    throw new Error(msg);
+  }
   return res.json();
 }
 
-async function init() {
-  $('userLoginInput').value = localStorage.getItem('sipe_login') || 'DOMSIPECOM\\jcabrera';
-  $('userLoginInput').addEventListener('change', () => localStorage.setItem('sipe_login', $('userLoginInput').value.trim()));
+function showLoginScreen(errMsg = '') {
+  state.user = null;
+  $('loginOverlay').classList.remove('hidden');
+  $('userSessionBox').classList.add('hidden');
+  $('btnManageUsers').classList.add('hidden');
+  $('btnAudit').classList.add('hidden');
+  $('btnNewLearning').classList.add('hidden');
+  $('btnChangePass').classList.add('hidden');
+  $('btnLogout').classList.add('hidden');
+  $('changePassBanner').classList.add('hidden');
+  const errBox = $('loginError');
+  if (errMsg) {
+    errBox.textContent = errMsg;
+    errBox.classList.remove('hidden');
+  } else {
+    errBox.classList.add('hidden');
+  }
+  setTimeout(() => $('loginUser')?.focus(), 50);
+}
 
+function applyUserSessionUI(user) {
+  state.user = user;
+  $('loginOverlay').classList.add('hidden');
+  $('userSessionBox').classList.remove('hidden');
+  $('userDisplayName').textContent = `${user.nombreCompleto} (${user.loginCorporativo})`;
+  const badge = $('userRoleBadge');
+  badge.textContent = user.esAdmin ? '🛡️ ADMIN' : '👁️ VISTA';
+  badge.className = `badge ${user.esAdmin ? 'b-admin' : 'b-viewer'}`;
+
+  $('btnManageUsers').classList.toggle('hidden', !user.esAdmin);
+  $('btnAudit').classList.toggle('hidden', !user.esAdmin);
+  $('btnNewLearning').classList.toggle('hidden', !user.esAdmin);
+  $('btnChangePass').classList.remove('hidden');
+  $('btnLogout').classList.remove('hidden');
+  $('changePassBanner').classList.toggle('hidden', !user.debeCambiarClave);
+}
+
+async function loadPortfolioData() {
   const health = await api('/health');
   $('serverStatus').textContent = `Conectado en vivo · ${health.Servidor} / ${health.BaseDatos}`;
   $('kpiProyectos').textContent = health.Proyectos;
@@ -48,7 +97,28 @@ async function init() {
   state.projects = await api('/api/projects');
   $('projCount').textContent = state.projects.length;
   renderProjectList();
-  if (state.projects.length > 0) selectProject(state.projects[0].CodigoProyecto);
+  if (state.projects.length > 0) {
+    const stillExists = state.projects.some(p => p.CodigoProyecto === state.selectedCode);
+    await selectProject(stillExists ? state.selectedCode : state.projects[0].CodigoProyecto);
+  } else {
+    state.selectedCode = null;
+    $('projTitle').textContent = 'Sin proyectos registrados';
+    $('projMeta').textContent = 'Registra un proyecto desde el MCP o API.';
+    $('btnExportExcel').classList.add('hidden');
+    $('btnNewFinding').classList.add('hidden');
+    $('btnDeleteProject').classList.add('hidden');
+    $('tabContent').innerHTML = '<div class="empty-state">No hay proyectos disponibles.</div>';
+  }
+}
+
+async function init() {
+  try {
+    const me = await api('/api/auth/me');
+    applyUserSessionUI(me);
+    await loadPortfolioData();
+  } catch {
+    showLoginScreen();
+  }
 }
 
 function renderProjectList() {
@@ -95,7 +165,8 @@ async function selectProject(code) {
   $('projMeta').textContent = `${p.NombreCliente} · Dominio: ${p.DominioNegocio} · Rama confirmada: ${p.RamaProductivaConfirmada || 'main'}`;
   $('tabFindingsCount').textContent = brain.hallazgos.length;
 
-  $('btnNewFinding').classList.remove('hidden');
+  $('btnNewFinding').classList.toggle('hidden', !isAdmin());
+  $('btnDeleteProject').classList.toggle('hidden', !isAdmin());
   if (qaSummary.suite) {
     $('btnExportExcel').href = `/api/projects/${encodeURIComponent(code)}/qa/export.xlsx`;
     $('btnExportExcel').classList.remove('hidden');
@@ -206,17 +277,61 @@ $('btnPromptsGlobal').addEventListener('click', async () => {
     <div class="card-box">
       <div class="panel-header">
         <div><strong>${esc(p.CodigoPrompt)}</strong> — ${esc(p.Nombre)}</div>
-        <div><span class="pill">v${esc(p.NumeroVersion)}</span> <button class="btn btn-secondary" onclick="copyPrompt('${esc(p.CodigoPrompt)}')">📋 Copiar</button></div>
+        <div><span class="pill">v${esc(p.NumeroVersion)}</span> <button class="btn btn-secondary" data-copy-prompt="${esc(p.CodigoPrompt)}">📋 Copiar</button></div>
       </div>
       <div class="subtitle">Categoría: ${esc(p.Categoria)} · ${p.LongitudChars} caracteres · SHA-256: <code>${String(p.Sha256Hash).slice(0,16)}</code></div>
     </div>`).join(''));
 });
 
-window.copyPrompt = async (code) => {
-  const data = await api(`/api/prompts/${encodeURIComponent(code)}`);
-  await navigator.clipboard.writeText(data.prompt.ContenidoMarkdown);
-  showToast(`Prompt ${code} copiado al portapapeles`);
-};
+$('modalBody').addEventListener('click', async (ev) => {
+  const copyBtn = ev.target.closest('[data-copy-prompt]');
+  if (copyBtn) {
+    const code = copyBtn.dataset.copyPrompt;
+    try {
+      const data = await api(`/api/prompts/${encodeURIComponent(code)}`);
+      await navigator.clipboard.writeText(data.prompt.ContenidoMarkdown);
+      showToast(`Prompt ${code} copiado al portapapeles`);
+    } catch (err) {
+      showToast(err.message, true);
+    }
+    return;
+  }
+
+  const closeBtn = ev.target.closest('[data-action="close-modal"]');
+  if (closeBtn) {
+    $('modalBackdrop').classList.add('hidden');
+    return;
+  }
+
+  const roleBtn = ev.target.closest('[data-action="toggle-role"]');
+  if (roleBtn) {
+    const id = Number(roleBtn.dataset.userId);
+    const newRole = roleBtn.dataset.nextRole;
+    try {
+      await api(`/api/admin/users/${id}`, { method: 'PUT', body: JSON.stringify({ codigoRol: newRole }) });
+      showToast(`Rol actualizado a ${newRole}`);
+      await openManageUsersModal();
+    } catch (err) { showToast(err.message, true); }
+    return;
+  }
+
+  const activeBtn = ev.target.closest('[data-action="toggle-active"]');
+  if (activeBtn) {
+    const id = Number(activeBtn.dataset.userId);
+    const activo = activeBtn.dataset.nextActive === 'true';
+    try {
+      await api(`/api/admin/users/${id}`, { method: 'PUT', body: JSON.stringify({ activo }) });
+      showToast(activo ? 'Usuario activado' : 'Usuario desactivado y sesiones revocadas');
+      await openManageUsersModal();
+    } catch (err) { showToast(err.message, true); }
+    return;
+  }
+
+  const resetBtn = ev.target.closest('[data-action="reset-pwd"]');
+  if (resetBtn) {
+    openAdminResetPasswordModal(Number(resetBtn.dataset.userId), resetBtn.dataset.userLogin || '');
+  }
+});
 
 $('btnAudit').addEventListener('click', async () => {
   const evs = await api('/api/audit?top=40');
@@ -266,6 +381,212 @@ $('btnNewFinding').addEventListener('click', () => {
     $('modalBackdrop').classList.add('hidden');
     showToast(`Hallazgo ${fd.codigoHallazgo} actualizado`);
     selectProject(state.selectedCode);
+  });
+});
+
+$('frmLogin').addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  const btn = $('btnLoginSubmit');
+  const errBox = $('loginError');
+  errBox.classList.add('hidden');
+  btn.disabled = true;
+  btn.textContent = 'Validando...';
+  try {
+    const user = await api('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ login: $('loginUser').value.trim(), password: $('loginPass').value })
+    });
+    $('loginPass').value = '';
+    applyUserSessionUI(user);
+    await loadPortfolioData();
+    showToast(`Bienvenido, ${user.nombreCompleto} (${user.esAdmin ? 'Administrador' : 'Rol de Vista'})`);
+  } catch (err) {
+    errBox.textContent = err.message || 'Credenciales incorrectas.';
+    errBox.classList.remove('hidden');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '🔐 Ingresar al Portal';
+  }
+});
+
+$('btnLogout').addEventListener('click', async () => {
+  try { await api('/api/auth/logout', { method: 'POST' }); } catch {}
+  showLoginScreen();
+  showToast('Sesión cerrada correctamente');
+});
+
+function openChangePasswordModal() {
+  openModal('Cambiar mi contraseña', `
+    <form id="frmChangePass" class="form-grid">
+      <label>Contraseña actual<input name="currentPassword" type="password" required /></label>
+      <label>Nueva contraseña (10-128 caracteres, mín. 3 tipos: mayús/minús/núm/símbolo)<input name="newPassword" type="password" minlength="10" maxlength="128" required /></label>
+      <label>Confirmar nueva contraseña<input name="confirmPassword" type="password" minlength="10" maxlength="128" required /></label>
+      <button type="submit" class="btn btn-primary">Actualizar contraseña</button>
+    </form>`);
+  $('frmChangePass').addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const fd = Object.fromEntries(new FormData(ev.target).entries());
+    if (fd.newPassword !== fd.confirmPassword) {
+      showToast('Las contraseñas nuevas no coinciden', true);
+      return;
+    }
+    try {
+      const res = await api('/api/auth/change-password', {
+        method: 'POST',
+        body: JSON.stringify({ currentPassword: fd.currentPassword, newPassword: fd.newPassword })
+      });
+      $('modalBackdrop').classList.add('hidden');
+      if (res && res.requireRelogin) {
+        showLoginScreen('Contraseña actualizada. Por seguridad, inicia sesión nuevamente.');
+        showToast('Contraseña actualizada con éxito');
+      } else {
+        if (state.user) state.user.debeCambiarClave = false;
+        $('changePassBanner').classList.add('hidden');
+        showToast('Contraseña actualizada con éxito');
+      }
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
+}
+$('btnChangePass').addEventListener('click', openChangePasswordModal);
+$('btnBannerChangePass').addEventListener('click', openChangePasswordModal);
+
+// ============================================================================
+// ADMINISTRACIÓN DE USUARIOS Y ACCESOS (SOLO ADMIN)
+// ============================================================================
+async function openManageUsersModal() {
+  if (!isAdmin()) return;
+  const users = await api('/api/admin/users');
+  openModal('👥 Administración de Usuarios y Accesos al Portal', `
+    <div class="card-box">
+      <strong>Otorgar Acceso a Colaborador</strong>
+      <form id="frmCreateUser" class="form-grid" style="margin-top:10px;grid-template-columns:1fr 1fr">
+        <label>Login Corporativo (ej. DOMSIPECOM\\mgarcia)<input name="loginCorporativo" required /></label>
+        <label>Nombre Completo<input name="nombreCompleto" required /></label>
+        <label>Correo (opcional)<input name="correo" type="email" placeholder="colaborador@sipecom.com" /></label>
+        <label>Rol en el Portal
+          <select name="codigoRol">
+            <option value="VIEWER" selected>VIEWER — Rol de Vista (Solo lectura, no elimina proyectos)</option>
+            <option value="ADMIN">ADMIN — Administrador (Gestión total y eliminar proyectos)</option>
+          </select>
+        </label>
+        <label style="grid-column:1 / -1">Contraseña inicial (10-128 caracteres, mín. 3 tipos: mayús/minús/núm/símbolo)<input name="password" type="password" minlength="10" maxlength="128" required /></label>
+        <button type="submit" class="btn btn-primary" style="grid-column:1 / -1;justify-content:center">➕ Dar Acceso al Portal</button>
+      </form>
+    </div>
+    <div class="card-box">
+      <strong>Usuarios Registrados (${users.length})</strong>
+      <table>
+        <thead><tr><th>Usuario</th><th>Nombre</th><th>Rol</th><th>Estado</th><th>Acciones</th></tr></thead>
+        <tbody>
+          ${users.map(u => {
+            const isAdm = (u.CodigoRol || '').toUpperCase() === 'ADMIN';
+            const nextRol = isAdm ? 'VIEWER' : 'ADMIN';
+            return `<tr>
+              <td><code>${esc(u.LoginCorporativo)}</code><br/><span class="subtitle">${esc(u.Correo || '')}</span></td>
+              <td>${esc(u.NombreCompleto)}</td>
+              <td><span class="badge ${isAdm ? 'b-admin' : 'b-viewer'}">${isAdm ? '🛡️ ADMIN' : '👁️ VISTA'}</span></td>
+              <td><span class="badge ${u.Activo ? 'b-ok' : 'b-crit'}">${u.Activo ? 'ACTIVO' : 'INACTIVO'}</span></td>
+              <td style="display:flex;gap:5px;flex-wrap:wrap">
+                <button class="btn btn-secondary btn-sm" data-action="toggle-role" data-user-id="${u.IdUsuario}" data-next-role="${nextRol}">${isAdm ? 'Pasar a Vista' : 'Hacer Admin'}</button>
+                <button class="btn btn-secondary btn-sm" data-action="toggle-active" data-user-id="${u.IdUsuario}" data-next-active="${u.Activo ? 'false' : 'true'}">${u.Activo ? 'Desactivar' : 'Activar'}</button>
+                <button class="btn btn-secondary btn-sm" data-action="reset-pwd" data-user-id="${u.IdUsuario}" data-user-login="${esc(u.LoginCorporativo)}">🔑 Clave</button>
+              </td>
+            </tr>`;
+          }).join('')}
+        </tbody>
+      </table>
+    </div>`);
+
+  $('frmCreateUser').addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const fd = Object.fromEntries(new FormData(ev.target).entries());
+    try {
+      await api('/api/admin/users', { method: 'POST', body: JSON.stringify(fd) });
+      showToast(`Acceso otorgado a ${fd.loginCorporativo} (${fd.codigoRol})`);
+      await openManageUsersModal();
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
+}
+
+function openAdminResetPasswordModal(id, login) {
+  openModal(`Restablecer contraseña — ${login}`, `
+    <form id="frmAdminResetPwd" class="form-grid">
+      <label>Nueva contraseña temporal (10-128 caracteres, mín. 3 tipos: mayús/minús/núm/símbolo)
+        <input name="newPassword" type="password" minlength="10" maxlength="128" autocomplete="new-password" required />
+      </label>
+      <label>Confirmar nueva contraseña
+        <input name="confirmPassword" type="password" minlength="10" maxlength="128" autocomplete="new-password" required />
+      </label>
+      <div style="display:flex;gap:10px;justify-content:flex-end;margin-top:6px">
+        <button type="button" class="btn btn-secondary" data-action="close-modal">Cancelar</button>
+        <button type="submit" class="btn btn-primary">🔑 Restablecer Clave</button>
+      </div>
+    </form>`);
+  $('frmAdminResetPwd').addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const fd = Object.fromEntries(new FormData(ev.target).entries());
+    if (fd.newPassword !== fd.confirmPassword) {
+      showToast('Las contraseñas no coinciden', true);
+      return;
+    }
+    try {
+      await api(`/api/admin/users/${id}`, { method: 'PUT', body: JSON.stringify({ newPassword: fd.newPassword }) });
+      showToast(`Contraseña restablecida para ${login}`);
+      await openManageUsersModal();
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
+}
+
+$('btnManageUsers').addEventListener('click', () => openManageUsersModal().catch(err => showToast(err.message, true)));
+
+// ============================================================================
+// ELIMINACIÓN SEGURA DE PROYECTO (SOLO ADMIN)
+// ============================================================================
+$('btnDeleteProject').addEventListener('click', () => {
+  if (!isAdmin() || !state.selectedCode) return;
+  const code = state.selectedCode;
+  openModal(`🗑️ Eliminar Proyecto — ${code}`, `
+    <div class="wiki-callout danger" style="margin-top:0">
+      <strong>Acción irreversible:</strong> Se eliminará permanentemente el proyecto <code>${esc(code)}</code> junto con sus repositorios, directivas, matriz QA, ejecuciones, hallazgos, aprendizajes y RCAs asociados. El registro de auditoría de eliminación se conservará en <code>sec.AuditoriaEvento</code>.
+    </div>
+    <form id="frmDeleteProject" class="form-grid" style="margin-top:12px">
+      <label>Escribe exactamente <strong>${esc(code)}</strong> para confirmar:
+        <input id="confirmDeleteCode" type="text" placeholder="${esc(code)}" autocomplete="off" required />
+      </label>
+      <div style="display:flex;gap:10px;justify-content:flex-end;margin-top:6px">
+        <button type="button" class="btn btn-secondary" data-action="close-modal">Cancelar</button>
+        <button type="submit" id="btnConfirmDelete" class="btn btn-danger" disabled>🗑️ Eliminar Permanentemente</button>
+      </div>
+    </form>`);
+
+  const inp = $('confirmDeleteCode');
+  const submitBtn = $('btnConfirmDelete');
+  inp.addEventListener('input', () => {
+    submitBtn.disabled = inp.value.trim() !== code;
+  });
+
+  $('frmDeleteProject').addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    if (inp.value.trim() !== code) return;
+    submitBtn.disabled = true;
+    submitBtn.textContent = 'Eliminando...';
+    try {
+      await api(`/api/projects/${encodeURIComponent(code)}`, { method: 'DELETE' });
+      $('modalBackdrop').classList.add('hidden');
+      showToast(`Proyecto ${code} eliminado correctamente`);
+      state.selectedCode = null;
+      await loadPortfolioData();
+    } catch (err) {
+      showToast(err.message, true);
+      submitBtn.disabled = false;
+      submitBtn.textContent = '🗑️ Eliminar Permanentemente';
+    }
   });
 });
 
