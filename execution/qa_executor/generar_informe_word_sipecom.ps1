@@ -13,7 +13,8 @@ param(
 
     [string]$OutputDocxPath = "",
     [string]$LogoPath = "",
-    [switch]$SplitByStatus
+    [switch]$SplitByStatus,
+    [switch]$PerformanceReportMode
 )
 
 $ErrorActionPreference = "Stop"
@@ -532,8 +533,58 @@ function Build-SipecomDocx($docData, $casesSubset, [string]$titleOverride, [stri
         [void]$body.Append((New-TableXml $updRows))
     }
 
-    if ($docData.informeRendimientoFE) {
+    $perfRegex = '(?i)\b(PERF|CARGA|ESTR[EÉ]S|LOAD|STRESS|SPIKE|SOAK|JMETER|RENDIMIENTO|PERFORMANCE)\b|TC-PERF'
+    $perfCases = @($casesSubset | Where-Object {
+        $_.analisisJmeter -or
+        ([string]$_.codigoTC -match $perfRegex) -or
+        ([string]$_.escenario -match $perfRegex) -or
+        ([string]$_.funcionalidad -match $perfRegex) -or
+        ([string]$_.tipoPrueba -match $perfRegex)
+    })
+    $hasPerfScope = $PerformanceReportMode -or ($null -ne $docData.informeRendimientoFE) -or ($perfCases.Count -gt 0) -or ($alcance -match $perfRegex)
+
+    if ($hasPerfScope) {
         $perf = $docData.informeRendimientoFE
+        if (-not $perf) {
+            # Auto-sintetizar las 7 secciones a partir de los casos de rendimiento, entorno y servicios detectados
+            $jmSample = ($perfCases | Where-Object { $_.analisisJmeter } | Select-Object -First 1).analisisJmeter
+            $perfFailMsgs = @($perfCases | Where-Object { $_.mensajeError } | ForEach-Object { "[$($_.codigoTC)] $($_.mensajeError)" })
+            $stoppedSvcs = @($svcs | Where-Object { -not [bool]$_.disponible } | ForEach-Object { "$($_.servicio) en $($_.host) ($($_.estado))" })
+            $veredictoAuto = if ($dictamen -eq 'RECHAZADO' -or @($perfCases | Where-Object { $_.estadoResultado -eq 'FALLIDO' }).Count -gt 0) { "Rechazado" } elseif ($dictamen -eq 'APROBADO_CON_OBS' -or @($perfCases | Where-Object { $_.estadoResultado -in @('BLOQUEADO','OMITIDO') }).Count -gt 0) { "Aprobado con observaciones" } else { "Aprobado" }
+            $cuelloAuto = if ($stoppedSvcs.Count -gt 0) { "Servicios detenidos/inaccesibles impiden ejecución completa: $($stoppedSvcs -join '; ')" } elseif ($perfFailMsgs.Count -gt 0) { $perfFailMsgs -join " | " } else { "Sin cuello de botella crítico detectado en los escenarios ejecutados." }
+            $capAuto = if ($jmSample -and $jmSample.tps) { "$($jmSample.tps) TPS / comprobantes por segundo (Tasa Autorización FE: $(if($null -ne $jmSample.tasaAutorizacionPct){"$($jmSample.tasaAutorizacionPct)%"}else{'N/D'}))" } else { "Pendiente de medición completa en JMeter (ver detalle de casos de rendimiento: $($perfCases.Count) caso(s))." }
+            $infraAuto = if ($svcs.Count -gt 0) { "Servidores evaluados: $((@($svcs | Select-Object -ExpandProperty host -Unique) -join ', ')). Servicios críticos verificados: $($svcs.Count)." } else { "Entorno $ambiente ($codProy). Completar especificaciones de CPU/RAM/nodos/BD/colas en informeRendimientoFE." }
+            $logsAuto = if ($perfFailMsgs.Count -gt 0) { $perfFailMsgs -join "`n" } else { $null }
+
+            $perf = [PSCustomObject]@{
+                objetivoPrueba         = "Evaluar capacidad de rendimiento, carga, estrés y tasa de autorización de comprobantes electrónicos en $codProy ($alcance)."
+                veredictoGeneral       = $veredictoAuto
+                capacidadMaxima        = $capAuto
+                cuelloBotellaPrincipal = $cuelloAuto
+                flujoProbado           = (@($perfCases | ForEach-Object { "[$($_.codigoTC)] $($_.escenario)" }) -join "; ")
+                infraestructura        = $infraAuto
+                dependenciasMocks      = "Verificar si los Web Services externos de la autoridad tributaria (recepción/autorización) operaron reales en ambiente de pruebas o simulados (mocked)."
+                herramienta            = "Apache JMeter (modo Non-GUI + Dashboard HTML) / Validación de servicios y BD"
+                throughput             = $(if($jmSample -and $jmSample.tps){"$($jmSample.tps) TPS"}else{"Pendiente / Bloqueado por incidencia previa"})
+                latencia               = $(if($jmSample -and ($jmSample.p95Ms -or $jmSample.p99Ms)){"P90: $($jmSample.p90Ms) ms | P95: $($jmSample.p95Ms) ms | P99: $($jmSample.p99Ms) ms"}else{"Pendiente / Ver detalle de casos"})
+                tasaErrores            = $(if($jmSample -and $null -ne $jmSample.errorPct){"$($jmSample.errorPct)%"}else{"$(@($perfCases | Where-Object { $_.estadoResultado -eq 'FALLIDO' }).Count) de $($perfCases.Count) caso(s) fallido(s)"})
+                tasaAutorizacion       = $(if($jmSample -and $null -ne $jmSample.tasaAutorizacionPct){"$($jmSample.tasaAutorizacionPct)%"}else{"Pendiente de conciliación SQL post-carga"})
+                recursos               = $(if($stoppedSvcs.Count -gt 0){"Servicios caídos: $($stoppedSvcs -join '; ')"}else{"Monitoreo de CPU/RAM/I-O/Pool BD"})
+                cuellosBotella         = [PSCustomObject]@{
+                    aplicacion = $cuelloAuto
+                    datos      = "Evaluar contención en tablas de auditoría/logs, índices en claves de acceso y saturación del pool de conexiones bajo concurrencia."
+                    mensajeria = "Evaluar lag entre recepción de comprobantes/colas y servicios asíncronos de procesamiento/autorización."
+                }
+                recomendaciones        = [PSCustomObject]@{
+                    cortoPlazo      = "Restablecer y configurar Recovery Actions en servicios detenidos; ajustar pool de conexiones, parámetros de runtime (.NET/JVM) y timeouts."
+                    medianoPlazo    = "Optimizar consultas SQL/índices en claves de acceso, desacoplar recepción con colas asíncronas y particionar tablas históricas."
+                    infraestructura = "Configurar autoescalado horizontal (HPA/ASG) y alertas proactivas de salud de servicios Windows/contenedores y profundidad de cola."
+                }
+                anexos                 = [PSCustomObject]@{
+                    logsErrores = $logsAuto
+                }
+            }
+        }
         $vPerf = if ($perf.veredictoGeneral) { [string]$perf.veredictoGeneral } else { $dictamen }
         $vPerfColor = switch -Regex ($vPerf) { 'RECHAZ|NO CUMPLE' { "B91C1C" } 'OBS' { "B45309" } default { "15803D" } }
         $vPerfFill  = switch -Regex ($vPerf) { 'RECHAZ|NO CUMPLE' { "FEE2E2" } 'OBS' { "FEF3C7" } default { "DCFCE7" } }

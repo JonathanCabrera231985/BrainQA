@@ -67,6 +67,20 @@ Ejecuta los casos en **modo serial** respetando dependencias y documentando **el
      5. **Análisis de Cuellos de Botella:** Capa de Aplicación (firma XML, parseo pesado), Capa de Datos (contención auditoría/logs, índices en claves de acceso, pool) y Mensajería/Colas (lag asíncrono).
      6. **Recomendaciones y Plan de Acción:** Corto plazo (configuración/pools/JVM-.NET-Node/timeouts), Mediano plazo (colas asíncronas, SQL, particionamiento) e Infraestructura (autoescalado HPA/ASG por CPU o profundidad de cola).
      7. **Anexos:** gráficas de correlación (Throughput vs. Latencia vs. VUs), capturas de monitoreo (Grafana/Datadog/Zabbix) y logs representativos del punto de quiebre.
+     > **OBLIGATORIO en el JSON de entrada (`.tmp/resultados_ejecucion_<CODIGO>.json`):** siempre que haya pruebas de carga/estrés/rendimiento FE, poblar el objeto `informeRendimientoFE` (además, `generar_informe_word_sipecom.ps1` lo auto-genera como respaldo si detecta casos `TC-PERF-*`, `Carga`, `Estrés` o `JMeter`):
+     > ```json
+     > "informeRendimientoFE": {
+     >   "objetivoPrueba": "...", "veredictoGeneral": "Aprobado | Aprobado con observaciones | Rechazado",
+     >   "capacidadMaxima": "X comprobantes/seg", "cuelloBotellaPrincipal": "...",
+     >   "flujoProbado": "...", "infraestructura": "CPU/RAM/nodos/BD/colas/balanceador", "dependenciasMocks": "Reales o Mocked",
+     >   "herramienta": "Apache JMeter",
+     >   "escenarios": [{ "tipo": "Carga Base (Baseline)", "objetivo": "...", "configuracion": "..." }],
+     >   "kpis": [{ "metrica": "Throughput (TPS)", "sla": ">= 50 TPS", "obtenido": "62 TPS", "estado": "CUMPLE" }],
+     >   "cuellosBotella": { "aplicacion": "...", "datos": "...", "mensajeria": "..." },
+     >   "recomendaciones": { "cortoPlazo": "...", "medianoPlazo": "...", "infraestructura": "..." },
+     >   "anexos": { "graficasCorrelacion": [{ "screenshotPath": "...", "caption": "..." }], "capturasMonitoreo": [{ "screenshotPath": "...", "caption": "..." }], "logsErrores": "..." }
+     > }
+     > ```
 - **Actualización de casos de prueba cuando sea necesario (`upsert_qa_cases`):** si durante la ejecución detectas que un caso en `SIPE_AGENT_BRAIN` está desactualizado respecto al flujo real legítimo de la aplicación (nuevos campos, cambio de pantalla/ruta, pasos incompletos, precondiciones o datos obsoletos, o nuevos escenarios relevantes), **actualiza el caso en `SIPE_AGENT_BRAIN` llamando a `upsert_qa_cases`** preservando su `CodigoTC` y documenta qué casos fueron actualizados. *(Si la discrepancia es un defecto funcional real, NO alteres el resultado esperado para ocultar el bug: marca `FALLIDO` y regístralo con `upsert_finding`.)*
 - **Aislamiento de errores:** si un caso falla por aserción o UI, captura la evidencia exacta del fallo, registra `estadoResultado = "FALLIDO"` con `mensajeError` exacto y continúa con el resto de los casos.
 
