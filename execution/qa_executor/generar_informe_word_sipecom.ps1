@@ -357,6 +357,140 @@ function Build-SipecomDocx($docData, $casesSubset, [string]$titleOverride, [stri
             )))
         }
 
+        if ($tc.analisisApi) {
+            $api = $tc.analisisApi
+            [void]$body.Append((New-ParagraphXml "Evidencia y Detalle de Consumo de API:" @{ bold = $true; size = 20; color = "0070C0"; before = 100; after = 40 }))
+            [void]$body.Append((New-TableXml @(
+                @(
+                    @{ text = "Herramienta"; fill = "1F4E78"; color = "FFFFFF"; bold = $true; align = "center" },
+                    @{ text = "Método / Operación"; fill = "1F4E78"; color = "FFFFFF"; bold = $true; align = "center" },
+                    @{ text = "Estado / Tiempo"; fill = "1F4E78"; color = "FFFFFF"; bold = $true; align = "center" }
+                ),
+                @(
+                    @{ text = $(if($api.herramienta){[string]$api.herramienta}else{"SoapUI / Postman / HTTP"}); align = "center"; bold = $true },
+                    @{ text = $(if($api.metodo){[string]$api.metodo}else{"POST / SOAP"}); align = "center" },
+                    @{ text = "$(if($api.httpStatus){$api.httpStatus}else{'-'}) $(if($api.tiempoMs){"($($api.tiempoMs) ms)"}else{''})"; align = "center"; bold = $true }
+                ),
+                @(
+                    @{ text = "Endpoint / URL (sin secretos)"; fill = "4F81BD"; color = "FFFFFF"; bold = $true; align = "center"; span = 3 }
+                ),
+                @(
+                    @{ text = $(if($api.endpoint){[string]$api.endpoint}else{"-"}); span = 3 }
+                )
+            )))
+            if ($api.requestPayload) {
+                [void]$body.Append((New-ParagraphXml "Solicitud (Request Payload):" @{ bold = $true; size = 18; color = "1F4E78"; before = 60; after = 20 }))
+                [void]$body.Append((New-ParagraphXml ([string]$api.requestPayload) @{ font = "Courier New"; size = 15; fill = "F3F4F6"; color = "111827"; before = 10; after = 60 }))
+            }
+            if ($api.responsePayload) {
+                [void]$body.Append((New-ParagraphXml "Respuesta (Response Payload):" @{ bold = $true; size = 18; color = "1F4E78"; before = 60; after = 20 }))
+                [void]$body.Append((New-ParagraphXml ([string]$api.responsePayload) @{ font = "Courier New"; size = 15; fill = "F2F2F2"; color = "111827"; before = 10; after = 60 }))
+            }
+            if ($api.validacion) {
+                [void]$body.Append((New-ParagraphXml "Validación del Consumo API: $($api.validacion)" @{ bold = $false; size = 18; color = "1F2937"; fill = "EFF6FF"; before = 20; after = 80 }))
+            }
+        }
+
+        if ($tc.analisisSql) {
+            $sql = $tc.analisisSql
+            [void]$body.Append((New-ParagraphXml "Evidencia y Análisis de Consulta SQL:" @{ bold = $true; size = 20; color = "0070C0"; before = 100; after = 40 }))
+            if ($sql.consulta) {
+                [void]$body.Append((New-ParagraphXml "Consulta SQL Ejecutada ($(if($sql.motor){$sql.motor}else{'SQL Server'})):" @{ bold = $true; size = 18; color = "1F4E78"; before = 40; after = 20 }))
+                [void]$body.Append((New-ParagraphXml ([string]$sql.consulta) @{ font = "Courier New"; size = 15; fill = "F3F4F6"; color = "111827"; before = 10; after = 60 }))
+            }
+            $hasSqlImg = $false
+            if ($sql.screenshotPath -and (Test-Path -LiteralPath ([string]$sql.screenshotPath))) {
+                $sqlBytes = [System.IO.File]::ReadAllBytes([string]$sql.screenshotPath)
+                [void]$body.Append((Register-Image $sqlBytes 560))
+                $hasSqlImg = $true
+            } elseif ($sql.screenshotBase64) {
+                $sqlBytes = [Convert]::FromBase64String([string]$sql.screenshotBase64)
+                [void]$body.Append((Register-Image $sqlBytes 560))
+                $hasSqlImg = $true
+            }
+            if ($hasSqlImg) {
+                $sqlCap = if ($sql.caption) { [string]$sql.caption } else { "Ejecución de consulta SQL y resultados — $($tc.codigoTC)" }
+                [void]$body.Append((New-ParagraphXml "Figura SQL: $sqlCap" @{ bold = $false; size = 16; color = "6B7280"; align = "center"; before = 0; after = 60 }))
+            }
+            [void]$body.Append((New-TableXml @(
+                @(
+                    @{ text = "Resultado de Ejecución SQL"; fill = "1F4E78"; color = "FFFFFF"; bold = $true; align = "center" },
+                    @{ text = "Análisis Técnico de la Consulta SQL"; fill = "1F4E78"; color = "FFFFFF"; bold = $true; align = "center" }
+                ),
+                @(
+                    @{ text = $(if($sql.resultadoResumen){[string]$sql.resultadoResumen}else{"Ver captura de ejecución adjunta"}) },
+                    @{ text = $(if($sql.analisis){[string]$sql.analisis}else{"Consulta de validación ejecutada en modo solo lectura."}) }
+                )
+            )))
+        }
+
+        if ($tc.analisisJmeter) {
+            $jm = $tc.analisisJmeter
+            $tasaAut = if ($null -ne $jm.tasaAutorizacionPct) { "$($jm.tasaAutorizacionPct)%" } elseif ($jm.totalEnviados -and [double]$jm.totalEnviados -gt 0 -and $null -ne $jm.totalAutorizados) { "$([Math]::Round(([double]$jm.totalAutorizados * 100.0) / [double]$jm.totalEnviados, 2))%" } else { "-" }
+            $jmDict = if ($jm.dictamenIstqb) { [string]$jm.dictamenIstqb } else { "EVALUADO" }
+            $jmDictColor = switch -Regex ($jmDict) { 'NO CUMPLE' { "B91C1C" } 'OBS' { "B45309" } default { "15803D" } }
+
+            [void]$body.Append((New-ParagraphXml "Pruebas de Carga / Estrés JMeter — Facturación Electrónica (ISTQB):" @{ bold = $true; size = 20; color = "0070C0"; before = 120; after = 40 }))
+            [void]$body.Append((New-TableXml @(
+                @(
+                    @{ text = "Tipo de Prueba"; fill = "1F4E78"; color = "FFFFFF"; bold = $true; align = "center" },
+                    @{ text = "Hilos (VUs)"; fill = "1F4E78"; color = "FFFFFF"; bold = $true; align = "center" },
+                    @{ text = "Ramp-Up (s)"; fill = "1F4E78"; color = "FFFFFF"; bold = $true; align = "center" },
+                    @{ text = "Duración (s)"; fill = "1F4E78"; color = "FFFFFF"; bold = $true; align = "center" }
+                ),
+                @(
+                    @{ text = $(if($jm.tipoPrueba){[string]$jm.tipoPrueba}else{"Load / Stress"}); align = "center"; bold = $true },
+                    @{ text = $(if($jm.hilos){"$($jm.hilos)"}else{"-"}); align = "center" },
+                    @{ text = $(if($jm.rampUpSeg){"$($jm.rampUpSeg)"}else{"-"}); align = "center" },
+                    @{ text = $(if($jm.duracionSeg){"$($jm.duracionSeg)"}else{"-"}); align = "center" }
+                ),
+                @(
+                    @{ text = "Enviados / Autorizados"; fill = "4F81BD"; color = "FFFFFF"; bold = $true; align = "center" },
+                    @{ text = "Tasa Autorización FE"; fill = "4F81BD"; color = "FFFFFF"; bold = $true; align = "center" },
+                    @{ text = "TPS / % Error"; fill = "4F81BD"; color = "FFFFFF"; bold = $true; align = "center" },
+                    @{ text = "Latencia (p90 / p95 / p99 ms)"; fill = "4F81BD"; color = "FFFFFF"; bold = $true; align = "center" }
+                ),
+                @(
+                    @{ text = "$(if($null -ne $jm.totalEnviados){$jm.totalEnviados}else{'-'}) / $(if($null -ne $jm.totalAutorizados){$jm.totalAutorizados}else{'-'})"; align = "center" },
+                    @{ text = $tasaAut; align = "center"; bold = $true; color = $jmDictColor; fill = "F8FAFC" },
+                    @{ text = "$(if($null -ne $jm.tps){$jm.tps}else{'-'}) TPS / $(if($null -ne $jm.errorPct){"$($jm.errorPct)%"}else{'-'})"; align = "center" },
+                    @{ text = "$(if($null -ne $jm.p90Ms){$jm.p90Ms}else{'-'}) / $(if($null -ne $jm.p95Ms){$jm.p95Ms}else{'-'}) / $(if($null -ne $jm.p99Ms){$jm.p99Ms}else{'-'})"; align = "center" }
+                ),
+                @(
+                    @{ text = "Punto de Quiebre"; fill = "D9E1F2"; bold = $true; align = "center"; span = 2 },
+                    @{ text = "Dictamen ISTQB"; fill = "D9E1F2"; bold = $true; align = "center"; span = 2 }
+                ),
+                @(
+                    @{ text = $(if($jm.puntoQuiebre){[string]$jm.puntoQuiebre}else{"N/A o no alcanzado"}); align = "center"; span = 2 },
+                    @{ text = $jmDict; align = "center"; bold = $true; color = $jmDictColor; fill = "F3F4F6"; span = 2 }
+                )
+            )))
+
+            $jmIdx = 0
+            foreach ($capItem in @($jm.capturas)) {
+                $jmIdx++
+                $hasJmImg = $false
+                if ($capItem.screenshotPath -and (Test-Path -LiteralPath ([string]$capItem.screenshotPath))) {
+                    $jmBytes = [System.IO.File]::ReadAllBytes([string]$capItem.screenshotPath)
+                    [void]$body.Append((Register-Image $jmBytes 560))
+                    $hasJmImg = $true
+                } elseif ($capItem.screenshotBase64) {
+                    $jmBytes = [Convert]::FromBase64String([string]$capItem.screenshotBase64)
+                    [void]$body.Append((Register-Image $jmBytes 560))
+                    $hasJmImg = $true
+                }
+                if ($hasJmImg) {
+                    $jmCap = if ($capItem.caption) { [string]$capItem.caption } else { "Evidencia JMeter #$jmIdx — $($tc.codigoTC)" }
+                    [void]$body.Append((New-ParagraphXml "Figura JMeter $jmIdx`: $jmCap" @{ bold = $false; size = 16; color = "6B7280"; align = "center"; before = 0; after = 60 }))
+                }
+            }
+
+            if ($jm.analisisIstqb) {
+                [void]$body.Append((New-ParagraphXml "Análisis Técnico ISTQB (Rendimiento y Tasa de Autorización):" @{ bold = $true; size = 18; color = "1F4E78"; before = 40; after = 20 }))
+                [void]$body.Append((New-ParagraphXml ([string]$jm.analisisIstqb) @{ bold = $false; size = 18; color = "1F2937"; fill = "EFF6FF"; before = 10; after = 80 }))
+            }
+        }
+
         if ($tc.xmlEvidencia) {
             [void]$body.Append((New-ParagraphXml "Evidencia XML / Payload:" @{ bold = $true; size = 18; color = "1F4E78"; before = 80; after = 40 }))
             [void]$body.Append((New-ParagraphXml ([string]$tc.xmlEvidencia) @{ font = "Courier New"; size = 15; fill = "F2F2F2"; color = "111827"; before = 20; after = 80 }))
