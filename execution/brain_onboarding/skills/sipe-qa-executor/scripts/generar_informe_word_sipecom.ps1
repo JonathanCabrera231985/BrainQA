@@ -532,6 +532,195 @@ function Build-SipecomDocx($docData, $casesSubset, [string]$titleOverride, [stri
         [void]$body.Append((New-TableXml $updRows))
     }
 
+    if ($docData.informeRendimientoFE) {
+        $perf = $docData.informeRendimientoFE
+        $vPerf = if ($perf.veredictoGeneral) { [string]$perf.veredictoGeneral } else { $dictamen }
+        $vPerfColor = switch -Regex ($vPerf) { 'RECHAZ|NO CUMPLE' { "B91C1C" } 'OBS' { "B45309" } default { "15803D" } }
+        $vPerfFill  = switch -Regex ($vPerf) { 'RECHAZ|NO CUMPLE' { "FEE2E2" } 'OBS' { "FEF3C7" } default { "DCFCE7" } }
+
+        # 1. Resumen Ejecutivo (Rendimiento y Estrés FE)
+        [void]$body.Append((New-ParagraphXml "Informe de Rendimiento y Estrés — Facturación Electrónica" @{ bold = $true; size = 32; color = "0070C0"; pageBreak = $true; before = 60; after = 140 }))
+        [void]$body.Append((New-ParagraphXml "1. Resumen Ejecutivo" @{ bold = $true; size = 26; color = "0070C0"; before = 100; after = 80 }))
+        [void]$body.Append((New-TableXml @(
+            @(
+                @{ text = "Aspecto"; fill = "1F4E78"; color = "FFFFFF"; bold = $true; align = "center" },
+                @{ text = "Detalle"; fill = "1F4E78"; color = "FFFFFF"; bold = $true; align = "center" }
+            ),
+            @(
+                @{ text = "Objetivo de la prueba"; bold = $true },
+                @{ text = $(if($perf.objetivoPrueba){[string]$perf.objetivoPrueba}else{"Evaluar capacidad de ingesta, procesamiento y tasa de autorización de comprobantes electrónicos bajo carga y estrés."}) }
+            ),
+            @(
+                @{ text = "Veredicto general"; bold = $true },
+                @{ text = $vPerf; bold = $true; color = $vPerfColor; fill = $vPerfFill; align = "center" }
+            ),
+            @(
+                @{ text = "Capacidad máxima soportada"; bold = $true },
+                @{ text = $(if($perf.capacidadMaxima){[string]$perf.capacidadMaxima}else{"-"}) }
+            ),
+            @(
+                @{ text = "Principal cuello de botella detectado"; bold = $true },
+                @{ text = $(if($perf.cuelloBotellaPrincipal){[string]$perf.cuelloBotellaPrincipal}else{"-"}) }
+            )
+        )))
+
+        # 2. Alcance y Arquitectura Evaluada
+        [void]$body.Append((New-ParagraphXml "2. Alcance y Arquitectura Evaluada" @{ bold = $true; size = 26; color = "0070C0"; before = 200; after = 80 }))
+        [void]$body.Append((New-TableXml @(
+            @(
+                @{ text = "Dimensión"; fill = "4F81BD"; color = "FFFFFF"; bold = $true; align = "center" },
+                @{ text = "Especificación Evaluada"; fill = "4F81BD"; color = "FFFFFF"; bold = $true; align = "center" }
+            ),
+            @(
+                @{ text = "Flujo probado"; bold = $true },
+                @{ text = $(if($perf.flujoProbado){[string]$perf.flujoProbado}else{"Recepción inicial y/o flujo completo (validación XSD, firma digital, persistencia BD y envío/autorización tributaria)."}) }
+            ),
+            @(
+                @{ text = "Infraestructura del entorno de pruebas"; bold = $true },
+                @{ text = $(if($perf.infraestructura){[string]$perf.infraestructura}else{"Servidores/contenedores (CPU, RAM, nodos), motor BD, colas (RabbitMQ/Kafka) y balanceadores."}) }
+            ),
+            @(
+                @{ text = "Dependencias y Mocks"; bold = $true },
+                @{ text = $(if($perf.dependenciasMocks){[string]$perf.dependenciasMocks}else{"Especificar si los Web Services de la autoridad tributaria (recepción/autorización offline) fueron simulados (mocked) o reales."}) }
+            )
+        )))
+
+        # 3. Escenarios y Metodología de Prueba
+        [void]$body.Append((New-ParagraphXml "3. Escenarios y Metodología de Prueba" @{ bold = $true; size = 26; color = "0070C0"; before = 200; after = 80 }))
+        [void]$body.Append((New-ParagraphXml "Herramienta utilizada: $(if($perf.herramienta){[string]$perf.herramienta}else{'Apache JMeter (modo Non-GUI + Dashboard HTML)'})" @{ bold = $true; size = 20; color = "1F4E78"; before = 20; after = 60 }))
+        $escRows = New-Object System.Collections.Generic.List[object]
+        $escRows.Add(@(
+            @{ text = "Tipo de Prueba"; fill = "1F4E78"; color = "FFFFFF"; bold = $true; align = "center" },
+            @{ text = "Objetivo"; fill = "1F4E78"; color = "FFFFFF"; bold = $true; align = "center" },
+            @{ text = "Configuración Ejecutada"; fill = "1F4E78"; color = "FFFFFF"; bold = $true; align = "center" }
+        ))
+        $escList = if ($perf.escenarios -and @($perf.escenarios).Count -gt 0) { @($perf.escenarios) } else {
+            @(
+                @{ tipo = "Carga Base (Baseline)"; objetivo = "Medir tiempos en operación normal."; configuracion = "20 usuarios concurrentes durante 15 min." },
+                @{ tipo = "Estrés (Stress)"; objetivo = "Encontrar el punto de quiebre del sistema."; configuracion = "Incremento escalonado hasta degradación." },
+                @{ tipo = "Picos (Spike)"; objetivo = "Simular avalanchas súbitas (cierre de mes / lotes)."; configuracion = "Salto brusco de carga por 5 minutos." },
+                @{ tipo = "Resistencia (Soak)"; objetivo = "Detectar fugas de memoria o saturación de conexiones."; configuracion = "Carga sostenida al 70% durante 4 a 8 horas." }
+            )
+        }
+        foreach ($es in $escList) {
+            $escRows.Add(@(
+                @{ text = [string]$es.tipo; bold = $true },
+                @{ text = [string]$es.objetivo },
+                @{ text = [string]$es.configuracion }
+            ))
+        }
+        [void]$body.Append((New-TableXml $escRows))
+
+        # 4. Métricas Clave y Resultados (KPIs vs. SLA)
+        [void]$body.Append((New-ParagraphXml "4. Métricas Clave y Resultados (KPIs vs. SLA)" @{ bold = $true; size = 26; color = "0070C0"; before = 200; after = 80 }))
+        $kpiRows = New-Object System.Collections.Generic.List[object]
+        $kpiRows.Add(@(
+            @{ text = "Métrica / KPI"; fill = "1F4E78"; color = "FFFFFF"; bold = $true; align = "center" },
+            @{ text = "SLA Definido"; fill = "1F4E78"; color = "FFFFFF"; bold = $true; align = "center" },
+            @{ text = "Resultado Obtenido"; fill = "1F4E78"; color = "FFFFFF"; bold = $true; align = "center" },
+            @{ text = "Cumplimiento"; fill = "1F4E78"; color = "FFFFFF"; bold = $true; align = "center" }
+        ))
+        if ($perf.kpis -and @($perf.kpis).Count -gt 0) {
+            foreach ($k in @($perf.kpis)) {
+                $kEst = if ($k.estado) { [string]$k.estado } else { "EVALUADO" }
+                $kClr = switch -Regex ($kEst) { 'NO CUMPLE|FALL' { "B91C1C" } 'OBS|ALERT' { "B45309" } default { "15803D" } }
+                $kFill = switch -Regex ($kEst) { 'NO CUMPLE|FALL' { "FEE2E2" } 'OBS|ALERT' { "FEF3C7" } default { "DCFCE7" } }
+                $kpiRows.Add(@(
+                    @{ text = [string]$k.metrica; bold = $true },
+                    @{ text = [string]$k.sla; align = "center" },
+                    @{ text = [string]$k.obtenido; align = "center"; bold = $true },
+                    @{ text = $kEst; align = "center"; bold = $true; color = $kClr; fill = $kFill }
+                ))
+            }
+        } else {
+            $kpiRows.Add(@( @{ text = "Throughput (TPS / RPS)"; bold = $true }, @{ text = $(if($perf.slaThroughput){[string]$perf.slaThroughput}else{"-"}); align = "center" }, @{ text = $(if($perf.throughput){[string]$perf.throughput}else{"-"}); align = "center"; bold = $true }, @{ text = "-"; align = "center" } ))
+            $kpiRows.Add(@( @{ text = "Latencia Promedio / P95 / P99"; bold = $true }, @{ text = $(if($perf.slaLatencia){[string]$perf.slaLatencia}else{"-"}); align = "center" }, @{ text = $(if($perf.latencia){[string]$perf.latencia}else{"-"}); align = "center"; bold = $true }, @{ text = "-"; align = "center" } ))
+            $kpiRows.Add(@( @{ text = "Tasa de Errores (%) / Pérdida de datos"; bold = $true }, @{ text = "0% pérdida fiscal"; align = "center" }, @{ text = $(if($perf.tasaErrores){[string]$perf.tasaErrores}else{"-"}); align = "center"; bold = $true }, @{ text = "-"; align = "center" } ))
+            $kpiRows.Add(@( @{ text = "Tasa de Autorización FE (%)"; bold = $true }, @{ text = $(if($perf.slaAutorizacion){[string]$perf.slaAutorizacion}else{">= 99%"}); align = "center" }, @{ text = $(if($perf.tasaAutorizacion){[string]$perf.tasaAutorizacion}else{"-"}); align = "center"; bold = $true }, @{ text = "-"; align = "center" } ))
+            $kpiRows.Add(@( @{ text = "Uso de Recursos (CPU / RAM / Disco / Pool BD)"; bold = $true }, @{ text = $(if($perf.slaRecursos){[string]$perf.slaRecursos}else{"< 80%"}); align = "center" }, @{ text = $(if($perf.recursos){[string]$perf.recursos}else{"-"}); align = "center" }, @{ text = "-"; align = "center" } ))
+        }
+        [void]$body.Append((New-TableXml $kpiRows))
+
+        # 5. Análisis de Cuellos de Botella
+        [void]$body.Append((New-ParagraphXml "5. Análisis de Cuellos de Botella" @{ bold = $true; size = 26; color = "0070C0"; before = 200; after = 80 }))
+        $cb = $perf.cuellosBotella
+        [void]$body.Append((New-TableXml @(
+            @(
+                @{ text = "Capa"; fill = "4F81BD"; color = "FFFFFF"; bold = $true; align = "center" },
+                @{ text = "Hallazgos y Degradación Detectada"; fill = "4F81BD"; color = "FFFFFF"; bold = $true; align = "center" }
+            ),
+            @(
+                @{ text = "Capa de Aplicación"; bold = $true },
+                @{ text = $(if($cb -and $cb.aplicacion){[string]$cb.aplicacion}else{"Sin hallazgos críticos reportados (evaluar validación criptográfica XML y parseo de comprobantes con alto número de detalles)."}) }
+            ),
+            @(
+                @{ text = "Capa de Datos (BD)"; bold = $true },
+                @{ text = $(if($cb -and $cb.datos){[string]$cb.datos}else{"Sin hallazgos críticos reportados (evaluar contención en tablas de auditoría/logs, índices en claves de acceso y pool de conexiones)."}) }
+            ),
+            @(
+                @{ text = "Mensajería / Colas"; bold = $true },
+                @{ text = $(if($cb -and $cb.mensajeria){[string]$cb.mensajeria}else{"Sin hallazgos críticos reportados (evaluar lag entre recepción y procesamiento asíncrono)."}) }
+            )
+        )))
+
+        # 6. Recomendaciones y Plan de Acción
+        [void]$body.Append((New-ParagraphXml "6. Recomendaciones y Plan de Acción" @{ bold = $true; size = 26; color = "0070C0"; before = 200; after = 80 }))
+        $rec = $perf.recomendaciones
+        [void]$body.Append((New-TableXml @(
+            @(
+                @{ text = "Horizonte / Prioridad"; fill = "1F4E78"; color = "FFFFFF"; bold = $true; align = "center" },
+                @{ text = "Acciones Concretas Recomendadas"; fill = "1F4E78"; color = "FFFFFF"; bold = $true; align = "center" }
+            ),
+            @(
+                @{ text = "Corto plazo (Ajustes de configuración)"; bold = $true; fill = "FEF3C7"; color = "B45309" },
+                @{ text = $(if($rec -and $rec.cortoPlazo){[string]$rec.cortoPlazo}else{"Ajustar tamaño del pool de conexiones, parámetros de runtime (.NET/JVM/Node) y timeouts."}) }
+            ),
+            @(
+                @{ text = "Mediano plazo (Optimización de código/BD)"; bold = $true; fill = "EFF6FF"; color = "1F4E78" },
+                @{ text = $(if($rec -and $rec.medianoPlazo){[string]$rec.medianoPlazo}else{"Desacoplar recepción con colas asíncronas, optimizar consultas SQL/índices y particionar tablas históricas."}) }
+            ),
+            @(
+                @{ text = "Infraestructura (Autoescalado)"; bold = $true; fill = "DCFCE7"; color = "15803D" },
+                @{ text = $(if($rec -and $rec.infraestructura){[string]$rec.infraestructura}else{"Configurar autoescalado horizontal (HPA en Kubernetes o grupos de autoescalado) por CPU o profundidad de cola."}) }
+            )
+        )))
+
+        # 7. Anexos (Gráficas de correlación, monitoreo e infraestructura, logs del punto de quiebre)
+        [void]$body.Append((New-ParagraphXml "7. Anexos — Gráficas, Monitoreo y Logs de Errores" @{ bold = $true; size = 26; color = "0070C0"; pageBreak = $true; before = 80; after = 100 }))
+        $anx = $perf.anexos
+        $anxIdx = 0
+        if ($anx -and $anx.graficasCorrelacion) {
+            [void]$body.Append((New-ParagraphXml "7.1 Gráficas de Correlación (Throughput vs. Latencia vs. Usuarios Virtuales)" @{ bold = $true; size = 20; color = "1F4E78"; before = 80; after = 40 }))
+            foreach ($g in @($anx.graficasCorrelacion)) {
+                $anxIdx++
+                if ($g.screenshotPath -and (Test-Path -LiteralPath ([string]$g.screenshotPath))) {
+                    [void]$body.Append((Register-Image ([System.IO.File]::ReadAllBytes([string]$g.screenshotPath)) 560))
+                    [void]$body.Append((New-ParagraphXml "Anexo $anxIdx`: $(if($g.caption){[string]$g.caption}else{'Gráfica de correlación JMeter'})" @{ size = 16; color = "6B7280"; align = "center"; before = 0; after = 60 }))
+                } elseif ($g.screenshotBase64) {
+                    [void]$body.Append((Register-Image ([Convert]::FromBase64String([string]$g.screenshotBase64)) 560))
+                    [void]$body.Append((New-ParagraphXml "Anexo $anxIdx`: $(if($g.caption){[string]$g.caption}else{'Gráfica de correlación JMeter'})" @{ size = 16; color = "6B7280"; align = "center"; before = 0; after = 60 }))
+                }
+            }
+        }
+        if ($anx -and $anx.capturasMonitoreo) {
+            [void]$body.Append((New-ParagraphXml "7.2 Capturas de Monitoreo de Infraestructura (Grafana / Datadog / Zabbix)" @{ bold = $true; size = 20; color = "1F4E78"; before = 80; after = 40 }))
+            foreach ($m in @($anx.capturasMonitoreo)) {
+                $anxIdx++
+                if ($m.screenshotPath -and (Test-Path -LiteralPath ([string]$m.screenshotPath))) {
+                    [void]$body.Append((Register-Image ([System.IO.File]::ReadAllBytes([string]$m.screenshotPath)) 560))
+                    [void]$body.Append((New-ParagraphXml "Anexo $anxIdx`: $(if($m.caption){[string]$m.caption}else{'Monitoreo de infraestructura'})" @{ size = 16; color = "6B7280"; align = "center"; before = 0; after = 60 }))
+                } elseif ($m.screenshotBase64) {
+                    [void]$body.Append((Register-Image ([Convert]::FromBase64String([string]$m.screenshotBase64)) 560))
+                    [void]$body.Append((New-ParagraphXml "Anexo $anxIdx`: $(if($m.caption){[string]$m.caption}else{'Monitoreo de infraestructura'})" @{ size = 16; color = "6B7280"; align = "center"; before = 0; after = 60 }))
+                }
+            }
+        }
+        if ($anx -and $anx.logsErrores) {
+            [void]$body.Append((New-ParagraphXml "7.3 Logs Representativos de Errores en el Punto de Quiebre" @{ bold = $true; size = 20; color = "B91C1C"; before = 80; after = 40 }))
+            [void]$body.Append((New-ParagraphXml ([string]$anx.logsErrores) @{ font = "Courier New"; size = 15; fill = "FEF2F2"; color = "7F1D1D"; before = 20; after = 80 }))
+        }
+    }
+
     # === ENSAMBLAJE DEL PAQUETE .DOCX (OpenXML) ===
     $outDir = Split-Path -Parent $targetPath
     if ($outDir -and -not (Test-Path -LiteralPath $outDir)) { New-Item -ItemType Directory -Path $outDir -Force | Out-Null }
