@@ -1452,6 +1452,246 @@ SELECT @Cod AS CodigoProyecto, @NombreApp AS NombreAplicacion, CAST(1 AS BIT) AS
         }
         catch { await tx.RollbackAsync(ct); throw; }
     }
+
+    // ========================================================================
+    // RECUPERACIÓN SEGURA DE USUARIO Y CONTRASEÑA (OWASP ANTI-ENUMERACIÓN)
+    // ========================================================================
+
+    public async Task<(bool Found, int IdUsuario, string LoginCorporativo, string NombreCompleto, string? Correo, int IdSolicitud)> CreateRecoveryRequestAsync(
+        string identifier, string tipoSolicitud, string ipSolicitante, CancellationToken ct = default)
+    {
+        var clean = (identifier ?? "").Trim();
+        var tipo = string.Equals(tipoSolicitud, "USERNAME", StringComparison.OrdinalIgnoreCase) ? "USERNAME" : "PASSWORD";
+        if (string.IsNullOrWhiteSpace(clean) || clean.Length > 150)
+            return (false, 0, "", "", null, 0);
+
+        await using var conn = await OpenAsync(ct);
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = @"
+SELECT TOP 1 IdUsuario, LoginCorporativo, NombreCompleto, Correo
+FROM sec.Usuario
+WHERE Activo = 1 AND AuthProvider <> 'SYSTEM'
+  AND (
+      LOWER(LoginCorporativo) = LOWER(@Ident)
+      OR LOWER(LoginCorporativo) = LOWER(N'DOMSIPECOM\' + @Ident)
+      OR (Correo IS NOT NULL AND LOWER(Correo) = LOWER(@Ident))
+  );";
+        cmd.Parameters.AddWithValue("@Ident", clean);
+
+        await using var rdr = await cmd.ExecuteReaderAsync(ct);
+        var row = (await ReadAllRowsAsync(rdr, ct)).FirstOrDefault();
+        await rdr.CloseAsync();
+        if (row is null)
+            return (false, 0, "", "", null, 0);
+
+        var idUsuario = Convert.ToInt32(row["IdUsuario"]);
+        var login = row["LoginCorporativo"]?.ToString() ?? "";
+        var nombre = row["NombreCompleto"]?.ToString() ?? "";
+        var correo = row["Correo"]?.ToString();
+
+        // Evitar duplicación por spam si ya existe una solicitud PENDIENTE reciente (< 2 min)
+        await using var ins = conn.CreateCommand();
+        ins.CommandText = @"
+DECLARE @ExistingId INT = (
+    SELECT TOP 1 IdSolicitud FROM sec.SolicitudRecuperacion
+    WHERE IdUsuario = @IdUser AND TipoSolicitud = @Tipo AND Estado = 'PENDIENTE'
+      AND FechaSolicitudUtc > DATEADD(MINUTE, -2, SYSUTCDATETIME())
+    ORDER BY IdSolicitud DESC
+);
+IF @ExistingId IS NULL
+BEGIN
+    INSERT INTO sec.SolicitudRecuperacion (IdUsuario, TipoSolicitud, IpSolicitante, Estado)
+    VALUES (@IdUser, @Tipo, @Ip, 'PENDIENTE');
+    SET @ExistingId = SCOPE_IDENTITY();
+
+    INSERT INTO sec.AuditoriaEvento (IdUsuario, IdProyecto, Origen, Entidad, IdEntidad, Accion, Resumen)
+    VALUES (@IdUser, NULL, 'WEB', 'sec.SolicitudRecuperacion', CAST(@ExistingId AS VARCHAR(80)), 'INSERT',
+            N'Solicitud de recuperación (' + @Tipo + N') registrada desde IP ' + ISNULL(@Ip, N'unknown'));
+END
+SELECT @ExistingId;";
+        ins.Parameters.AddWithValue("@IdUser", idUsuario);
+        ins.Parameters.AddWithValue("@Tipo", tipo);
+        ins.Parameters.AddWithValue("@Ip", Trunc(ipSolicitante ?? "unknown", 64));
+        var idSol = Convert.ToInt32(await ins.ExecuteScalarAsync(ct));
+
+        return (true, idUsuario, login, nombre, correo, idSol);
+    }
+
+    public async Task<(string RawToken, string LoginCorporativo, string NombreCompleto, string? Correo, DateTime ExpiresUtc)> IssuePasswordResetTokenAsync(
+        int idUsuario, int? creadoPorIdUsuario, int? idSolicitud, string ipSolicitante, string actorLogin, CancellationToken ct = default)
+    {
+        var (rawToken, tokenHash) = SipeAgentBrain.Server.Services.PortalAuthService.GenerateSessionToken();
+
+        await using var conn = await OpenAsync(ct);
+        await using var tx = (SqlTransaction)await conn.BeginTransactionAsync(ct);
+        try
+        {
+            await using var cmd = conn.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText = @"
+DECLARE @Login NVARCHAR(150), @Nombre NVARCHAR(150), @Correo NVARCHAR(150), @Activo BIT;
+SELECT @Login = LoginCorporativo, @Nombre = NombreCompleto, @Correo = Correo, @Activo = Activo
+FROM sec.Usuario WHERE IdUsuario = @IdUser;
+IF @Login IS NULL OR @Activo <> 1 THROW 50004, 'Usuario no encontrado o inactivo.', 1;
+
+-- Invalidar tokens previos sin usar del mismo usuario
+UPDATE sec.TokenRecuperacion SET Usado = 1, FechaUsoUtc = SYSUTCDATETIME()
+WHERE IdUsuario = @IdUser AND Usado = 0;
+
+DECLARE @Exp DATETIME2(0) = DATEADD(MINUTE, 15, SYSUTCDATETIME());
+INSERT INTO sec.TokenRecuperacion (TokenHash, IdUsuario, CreadoPor, IpSolicitante, FechaExpiracionUtc, Usado)
+VALUES (@Hash, @IdUser, @CreadoPor, @Ip, @Exp, 0);
+
+IF @IdSol IS NOT NULL
+BEGIN
+    UPDATE sec.SolicitudRecuperacion
+    SET Estado = 'ATENDIDA', AtendidoPor = @CreadoPor, FechaAtencionUtc = SYSUTCDATETIME()
+    WHERE IdSolicitud = @IdSol AND Estado = 'PENDIENTE';
+END
+
+DECLARE @IdActor INT = COALESCE(@CreadoPor, (SELECT TOP 1 IdUsuario FROM sec.Usuario WHERE LoginCorporativo = @ActorLogin));
+INSERT INTO sec.AuditoriaEvento (IdUsuario, IdProyecto, Origen, Entidad, IdEntidad, Accion, Resumen)
+VALUES (@IdActor, NULL, 'WEB', 'sec.TokenRecuperacion', CAST(@IdUser AS VARCHAR(80)), 'INSERT',
+        N'Enlace seguro de restablecimiento (15 min) emitido para ' + @Login);
+
+SELECT @Login AS LoginCorporativo, @Nombre AS NombreCompleto, @Correo AS Correo, @Exp AS ExpiresUtc;";
+            cmd.Parameters.AddWithValue("@IdUser", idUsuario);
+            cmd.Parameters.AddWithValue("@CreadoPor", (object?)creadoPorIdUsuario ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("@Hash", tokenHash);
+            cmd.Parameters.AddWithValue("@Ip", Trunc(ipSolicitante ?? "unknown", 64));
+            cmd.Parameters.AddWithValue("@IdSol", (object?)idSolicitud ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("@ActorLogin", actorLogin);
+
+            await using var rdr = await cmd.ExecuteReaderAsync(ct);
+            var row = (await ReadAllRowsAsync(rdr, ct)).First();
+            await rdr.CloseAsync();
+            await tx.CommitAsync(ct);
+
+            return (
+                rawToken,
+                row["LoginCorporativo"]?.ToString() ?? "",
+                row["NombreCompleto"]?.ToString() ?? "",
+                row["Correo"]?.ToString(),
+                Convert.ToDateTime(row["ExpiresUtc"])
+            );
+        }
+        catch { await tx.RollbackAsync(ct); throw; }
+    }
+
+    public async Task<(bool Ok, string? Error, string? LoginCorporativo)> ResetPasswordWithTokenAsync(
+        string rawToken, string newPassword, string ipSolicitante, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(rawToken) || rawToken.Length < 20 || rawToken.Length > 128)
+            return (false, "El enlace o token de restablecimiento es inválido o ha expirado.", null);
+
+        var (policyOk, policyErr) = SipeAgentBrain.Server.Services.PortalAuthService.ValidatePasswordPolicy(newPassword);
+        if (!policyOk)
+            return (false, policyErr, null);
+
+        var tokenHash = SipeAgentBrain.Server.Services.PortalAuthService.HashToken(rawToken.Trim());
+        var newHash = SipeAgentBrain.Server.Services.PortalAuthService.HashPassword(newPassword);
+
+        await using var conn = await OpenAsync(ct);
+        await using var tx = (SqlTransaction)await conn.BeginTransactionAsync(ct);
+        try
+        {
+            await using var cmd = conn.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText = @"
+DECLARE @IdUser INT, @Login NVARCHAR(150);
+SELECT TOP 1 @IdUser = t.IdUsuario, @Login = u.LoginCorporativo
+FROM sec.TokenRecuperacion t WITH (UPDLOCK, ROWLOCK)
+INNER JOIN sec.Usuario u ON u.IdUsuario = t.IdUsuario
+WHERE t.TokenHash = @Hash
+  AND t.Usado = 0
+  AND t.FechaExpiracionUtc > SYSUTCDATETIME()
+  AND u.Activo = 1;
+
+IF @IdUser IS NULL
+BEGIN
+    SELECT CAST(0 AS BIT) AS Ok, CAST(NULL AS NVARCHAR(150)) AS LoginCorporativo;
+    RETURN;
+END
+
+UPDATE sec.TokenRecuperacion
+SET Usado = 1, FechaUsoUtc = SYSUTCDATETIME()
+WHERE TokenHash = @Hash;
+
+UPDATE sec.Usuario
+SET PasswordHash = @NewHash, DebeCambiarClave = 0
+WHERE IdUsuario = @IdUser;
+
+-- Revocar todas las sesiones activas previas tras restablecimiento
+UPDATE sec.SesionPortal SET Revocada = 1 WHERE IdUsuario = @IdUser AND Revocada = 0;
+
+-- Cerrar solicitudes pendientes de contraseña del usuario
+UPDATE sec.SolicitudRecuperacion
+SET Estado = 'ATENDIDA', FechaAtencionUtc = SYSUTCDATETIME()
+WHERE IdUsuario = @IdUser AND TipoSolicitud = 'PASSWORD' AND Estado = 'PENDIENTE';
+
+INSERT INTO sec.AuditoriaEvento (IdUsuario, IdProyecto, Origen, Entidad, IdEntidad, Accion, Resumen)
+VALUES (@IdUser, NULL, 'WEB', 'sec.Usuario', CAST(@IdUser AS VARCHAR(80)), 'UPDATE',
+        N'Contraseña restablecida mediante token de un solo uso desde IP ' + ISNULL(@Ip, N'unknown'));
+
+SELECT CAST(1 AS BIT) AS Ok, @Login AS LoginCorporativo;";
+            cmd.Parameters.AddWithValue("@Hash", tokenHash);
+            cmd.Parameters.AddWithValue("@NewHash", newHash);
+            cmd.Parameters.AddWithValue("@Ip", Trunc(ipSolicitante ?? "unknown", 64));
+
+            await using var rdr = await cmd.ExecuteReaderAsync(ct);
+            var row = (await ReadAllRowsAsync(rdr, ct)).First();
+            await rdr.CloseAsync();
+            await tx.CommitAsync(ct);
+
+            var ok = row["Ok"] is true;
+            if (!ok)
+                return (false, "El enlace o token de restablecimiento es inválido o ha expirado.", null);
+
+            return (true, null, row["LoginCorporativo"]?.ToString());
+        }
+        catch { await tx.RollbackAsync(ct); throw; }
+    }
+
+    public async Task<List<Dictionary<string, object?>>> ListPendingRecoveryRequestsAsync(CancellationToken ct = default)
+    {
+        await using var conn = await OpenAsync(ct);
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = @"
+SELECT
+    s.IdSolicitud,
+    s.IdUsuario,
+    u.LoginCorporativo,
+    u.NombreCompleto,
+    u.Correo,
+    s.TipoSolicitud,
+    s.IpSolicitante,
+    s.Estado,
+    s.FechaSolicitudUtc
+FROM sec.SolicitudRecuperacion s
+INNER JOIN sec.Usuario u ON u.IdUsuario = s.IdUsuario
+WHERE s.Estado = 'PENDIENTE'
+ORDER BY s.FechaSolicitudUtc DESC;";
+        await using var rdr = await cmd.ExecuteReaderAsync(ct);
+        return await ReadAllRowsAsync(rdr, ct);
+    }
+
+    public async Task RejectRecoveryRequestAsync(int idSolicitud, int idAdmin, string actorLogin, CancellationToken ct = default)
+    {
+        await using var conn = await OpenAsync(ct);
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = @"
+UPDATE sec.SolicitudRecuperacion
+SET Estado = 'RECHAZADA', AtendidoPor = @IdAdmin, FechaAtencionUtc = SYSUTCDATETIME()
+WHERE IdSolicitud = @IdSol AND Estado = 'PENDIENTE';
+
+INSERT INTO sec.AuditoriaEvento (IdUsuario, IdProyecto, Origen, Entidad, IdEntidad, Accion, Resumen)
+VALUES (@IdAdmin, NULL, 'WEB', 'sec.SolicitudRecuperacion', CAST(@IdSol AS VARCHAR(80)), 'UPDATE',
+        N'Solicitud de recuperación #' + CAST(@IdSol AS NVARCHAR(20)) + N' rechazada por ' + @ActorLogin);";
+        cmd.Parameters.AddWithValue("@IdSol", idSolicitud);
+        cmd.Parameters.AddWithValue("@IdAdmin", idAdmin);
+        cmd.Parameters.AddWithValue("@ActorLogin", actorLogin);
+        await cmd.ExecuteNonQueryAsync(ct);
+    }
 }
 
 public record PortalUserInfo(int IdUsuario, string LoginCorporativo, string NombreCompleto, string? Correo, string CodigoRol, bool EsAdmin, bool DebeCambiarClave);

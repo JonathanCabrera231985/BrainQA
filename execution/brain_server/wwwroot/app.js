@@ -330,6 +330,60 @@ $('modalBody').addEventListener('click', async (ev) => {
   const resetBtn = ev.target.closest('[data-action="reset-pwd"]');
   if (resetBtn) {
     openAdminResetPasswordModal(Number(resetBtn.dataset.userId), resetBtn.dataset.userLogin || '');
+    return;
+  }
+
+  const linkBtn = ev.target.closest('[data-action="issue-reset-link"]');
+  if (linkBtn) {
+    const id = Number(linkBtn.dataset.userId);
+    const solId = linkBtn.dataset.solicitudId ? Number(linkBtn.dataset.solicitudId) : null;
+    try {
+      const res = await api(`/api/admin/users/${id}/reset-link`, {
+        method: 'POST',
+        body: JSON.stringify({ idSolicitud: solId })
+      });
+      openModal(`🔗 Enlace Seguro de Restablecimiento — ${res.loginCorporativo}`, `
+        <div class="wiki-callout tip" style="margin-top:0">
+          <strong>Enlace de un solo uso generado (válido por ${res.expiresInMinutes} minutos):</strong><br/>
+          Comparte este enlace directamente con <strong>${esc(res.nombreCompleto)}</strong> (${esc(res.loginCorporativo)}) por un canal verificado. Al usarlo, el colaborador definirá su propia contraseña y sus sesiones previas serán revocadas.
+        </div>
+        <div class="form-grid" style="margin-top:12px">
+          <label>Enlace seguro HTTPS
+            <input id="generatedResetUrlInput" type="text" readonly value="${esc(res.resetUrl)}" />
+          </label>
+          <div style="display:flex;gap:10px;justify-content:flex-end">
+            <button type="button" class="btn btn-secondary" data-action="back-to-users">← Volver a Usuarios</button>
+            <button type="button" class="btn btn-primary" data-action="copy-reset-url">📋 Copiar Enlace</button>
+          </div>
+        </div>`);
+    } catch (err) { showToast(err.message, true); }
+    return;
+  }
+
+  const copyResetBtn = ev.target.closest('[data-action="copy-reset-url"]');
+  if (copyResetBtn) {
+    const val = $('generatedResetUrlInput')?.value || '';
+    if (val) {
+      await navigator.clipboard.writeText(val);
+      showToast('Enlace seguro copiado al portapapeles');
+    }
+    return;
+  }
+
+  const backUsersBtn = ev.target.closest('[data-action="back-to-users"]');
+  if (backUsersBtn) {
+    await openManageUsersModal();
+    return;
+  }
+
+  const rejectBtn = ev.target.closest('[data-action="reject-recovery"]');
+  if (rejectBtn) {
+    const solId = Number(rejectBtn.dataset.solicitudId);
+    try {
+      await api(`/api/admin/recovery-requests/${solId}/reject`, { method: 'POST', body: JSON.stringify({}) });
+      showToast(`Solicitud #${solId} rechazada`);
+      await openManageUsersModal();
+    } catch (err) { showToast(err.message, true); }
   }
 });
 
@@ -453,12 +507,125 @@ $('btnChangePass').addEventListener('click', openChangePasswordModal);
 $('btnBannerChangePass').addEventListener('click', openChangePasswordModal);
 
 // ============================================================================
+// RECUPERACIÓN SEGURA DE USUARIO / CONTRASEÑA (LOGIN)
+// ============================================================================
+function setAuthPanel(panel, prefillToken = '') {
+  $('frmLogin').classList.toggle('hidden', panel !== 'login');
+  $('frmForgot').classList.toggle('hidden', panel !== 'forgot');
+  $('frmReset').classList.toggle('hidden', panel !== 'reset');
+  $('loginError').classList.add('hidden');
+  $('forgotFeedback').classList.add('hidden');
+  $('resetFeedback').classList.add('hidden');
+  if (panel === 'reset' && prefillToken) {
+    $('resetToken').value = prefillToken;
+  }
+}
+
+$('btnShowForgot').addEventListener('click', () => {
+  setAuthPanel('forgot');
+  setTimeout(() => $('forgotIdentifier')?.focus(), 40);
+});
+$('btnShowReset').addEventListener('click', () => {
+  setAuthPanel('reset');
+  setTimeout(() => $('resetToken')?.focus(), 40);
+});
+$('btnBackToLogin1').addEventListener('click', () => setAuthPanel('login'));
+$('btnBackToLogin2').addEventListener('click', () => setAuthPanel('login'));
+
+$('frmForgot').addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  const btn = $('btnForgotSubmit');
+  const fb = $('forgotFeedback');
+  fb.classList.add('hidden');
+  btn.disabled = true;
+  btn.textContent = 'Enviando solicitud...';
+  try {
+    const res = await api('/api/auth/forgot-account', {
+      method: 'POST',
+      body: JSON.stringify({
+        identifier: $('forgotIdentifier').value.trim(),
+        tipo: $('forgotType').value
+      })
+    });
+    fb.className = 'login-success';
+    fb.textContent = res.message || 'Solicitud registrada.';
+    $('forgotIdentifier').value = '';
+  } catch (err) {
+    fb.className = 'login-error';
+    fb.textContent = err.message || 'No se pudo procesar la solicitud.';
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '📩 Solicitar Recuperación';
+  }
+});
+
+$('frmReset').addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  const btn = $('btnResetSubmit');
+  const fb = $('resetFeedback');
+  fb.classList.add('hidden');
+
+  const token = $('resetToken').value.trim();
+  const newPassword = $('resetNewPass').value;
+  const confirmPassword = $('resetConfirmPass').value;
+  if (newPassword !== confirmPassword) {
+    fb.className = 'login-error';
+    fb.textContent = 'Las contraseñas nuevas no coinciden.';
+    return;
+  }
+
+  btn.disabled = true;
+  btn.textContent = 'Restableciendo...';
+  try {
+    const res = await api('/api/auth/reset-password', {
+      method: 'POST',
+      body: JSON.stringify({ token, newPassword })
+    });
+    $('resetToken').value = '';
+    $('resetNewPass').value = '';
+    $('resetConfirmPass').value = '';
+    fb.className = 'login-success';
+    fb.textContent = res.message || 'Contraseña restablecida correctamente.';
+    showToast('Contraseña restablecida. Inicia sesión con tu nueva clave.');
+    setTimeout(() => setAuthPanel('login'), 1800);
+  } catch (err) {
+    fb.className = 'login-error';
+    fb.textContent = err.message || 'No se pudo restablecer la contraseña.';
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '🔐 Restablecer Contraseña';
+  }
+});
+
+// ============================================================================
 // ADMINISTRACIÓN DE USUARIOS Y ACCESOS (SOLO ADMIN)
 // ============================================================================
 async function openManageUsersModal() {
   if (!isAdmin()) return;
-  const users = await api('/api/admin/users');
+  const [users, pendingReqs] = await Promise.all([
+    api('/api/admin/users'),
+    api('/api/admin/recovery-requests').catch(() => [])
+  ]);
   openModal('👥 Administración de Usuarios y Accesos al Portal', `
+    ${pendingReqs.length > 0 ? `
+    <div class="card-box" style="border-color:rgba(245,158,11,0.5)">
+      <strong>📩 Solicitudes de Recuperación Pendientes (${pendingReqs.length})</strong>
+      <table>
+        <thead><tr><th>Fecha UTC</th><th>Usuario</th><th>Tipo</th><th>IP</th><th>Acciones</th></tr></thead>
+        <tbody>
+          ${pendingReqs.map(r => `<tr>
+            <td><code>${String(r.FechaSolicitudUtc).replace('T',' ').slice(0,19)}</code></td>
+            <td><code>${esc(r.LoginCorporativo)}</code><br/><span class="subtitle">${esc(r.NombreCompleto)}</span></td>
+            <td><span class="badge b-alta">${esc(r.TipoSolicitud)}</span></td>
+            <td><code>${esc(r.IpSolicitante || '-')}</code></td>
+            <td style="display:flex;gap:5px;flex-wrap:wrap">
+              <button class="btn btn-primary btn-sm" data-action="issue-reset-link" data-user-id="${r.IdUsuario}" data-solicitud-id="${r.IdSolicitud}">🔗 Enlace 15 min</button>
+              <button class="btn btn-danger btn-sm" data-action="reject-recovery" data-solicitud-id="${r.IdSolicitud}">✖ Rechazar</button>
+            </td>
+          </tr>`).join('')}
+        </tbody>
+      </table>
+    </div>` : ''}
     <div class="card-box">
       <strong>Otorgar Acceso a Colaborador</strong>
       <form id="frmCreateUser" class="form-grid" style="margin-top:10px;grid-template-columns:1fr 1fr">
@@ -491,6 +658,7 @@ async function openManageUsersModal() {
               <td style="display:flex;gap:5px;flex-wrap:wrap">
                 <button class="btn btn-secondary btn-sm" data-action="toggle-role" data-user-id="${u.IdUsuario}" data-next-role="${nextRol}">${isAdm ? 'Pasar a Vista' : 'Hacer Admin'}</button>
                 <button class="btn btn-secondary btn-sm" data-action="toggle-active" data-user-id="${u.IdUsuario}" data-next-active="${u.Activo ? 'false' : 'true'}">${u.Activo ? 'Desactivar' : 'Activar'}</button>
+                <button class="btn btn-secondary btn-sm" data-action="issue-reset-link" data-user-id="${u.IdUsuario}" title="Generar enlace temporal de 15 min">🔗 Enlace</button>
                 <button class="btn btn-secondary btn-sm" data-action="reset-pwd" data-user-id="${u.IdUsuario}" data-user-login="${esc(u.LoginCorporativo)}">🔑 Clave</button>
               </td>
             </tr>`;
@@ -624,9 +792,17 @@ $('btnWiki').addEventListener('click', () => {
   }
 });
 
-if (location.hash && location.hash.startsWith('#wiki')) {
+if (location.hash && location.hash.startsWith('#reset')) {
+  const qIdx = location.hash.indexOf('token=');
+  const urlToken = qIdx >= 0 ? decodeURIComponent(location.hash.slice(qIdx + 6).split('&')[0]) : '';
+  // Limpiar el token de la barra del navegador para evitar fuga en historial/Referer
+  history.replaceState(null, '', '#reset');
+  showLoginScreen();
+  setAuthPanel('reset', urlToken);
+} else if (location.hash && location.hash.startsWith('#wiki')) {
   const anchor = location.hash.length > 5 ? location.hash.slice(1) : null;
   setView('wiki', anchor);
+  init().catch(err => showToast(err.message, true));
+} else {
+  init().catch(err => showToast(err.message, true));
 }
-
-init().catch(err => showToast(err.message, true));

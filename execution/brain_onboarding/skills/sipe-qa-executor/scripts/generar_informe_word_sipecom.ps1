@@ -14,7 +14,8 @@ param(
     [string]$OutputDocxPath = "",
     [string]$LogoPath = "",
     [switch]$SplitByStatus,
-    [switch]$PerformanceReportMode
+    [switch]$PerformanceReportMode,
+    [switch]$StrictEvidence
 )
 
 $ErrorActionPreference = "Stop"
@@ -360,9 +361,11 @@ function Build-SipecomDocx($docData, $casesSubset, [string]$titleOverride, [stri
     # === SECCIÓN 3: EVIDENCIA DETALLADA POR CASO DE PRUEBA ===
     [void]$body.Append((New-ParagraphXml "3. Evidencia Detallada de Casos de Prueba" @{ bold = $true; size = 28; color = "0070C0"; pageBreak = $true; before = 80; after = 140 }))
 
+    $casesWithoutScreenshots = New-Object System.Collections.Generic.List[string]
     $caseIdx = 0
     foreach ($tc in $casesSubset) {
         $caseIdx++
+        $caseImgCount = 0
         $est = [string]$tc.estadoResultado
         $estColor = switch ($est) { "EXITOSO" { "15803D" } "FALLIDO" { "B91C1C" } "BLOQUEADO" { "B45309" } default { "4B5563" } }
         $estFill  = switch ($est) { "EXITOSO" { "DCFCE7" } "FALLIDO" { "FEE2E2" } "BLOQUEADO" { "FEF3C7" } default { "F3F4F6" } }
@@ -443,6 +446,7 @@ function Build-SipecomDocx($docData, $casesSubset, [string]$titleOverride, [stri
                 $hasImg = $true
             }
             if ($hasImg) {
+                $caseImgCount++
                 $cap = if ($st.caption) { [string]$st.caption } elseif ($st.pieCaptura) { [string]$st.pieCaptura } else { "Evidencia visual — Paso $stepNum ($($tc.codigoTC))" }
                 [void]$body.Append((New-ParagraphXml "Figura $stepNum`: $cap" @{ bold = $false; size = 16; color = "6B7280"; align = "center"; before = 0; after = 80 }))
             }
@@ -686,6 +690,18 @@ function Build-SipecomDocx($docData, $casesSubset, [string]$titleOverride, [stri
         }
         if ($tc.observaciones) {
             [void]$body.Append((New-ParagraphXml "Observaciones: $($tc.observaciones)" @{ bold = $false; size = 18; color = "4B5563"; before = 60; after = 80 }))
+        }
+        $hasExtraVisual = ($tc.analisisApi -and ($tc.analisisApi.requestPayload -or $tc.analisisApi.responsePayload -or $tc.analisisApi.capturas)) -or ($tc.analisisSql -and ($tc.analisisSql.screenshotPath -or $tc.analisisSql.screenshotBase64)) -or ($tc.analisisJmeter -and $tc.analisisJmeter.capturas)
+        if ($caseImgCount -eq 0 -and -not $hasExtraVisual) {
+            $casesWithoutScreenshots.Add("[$($tc.codigoTC)] ($est)")
+        }
+    }
+
+    if ($casesWithoutScreenshots.Count -gt 0) {
+        $msgWarn = "AVISO EVIDENCIA VISUAL: $($casesWithoutScreenshots.Count) caso(s) sin capturas PNG embebidas -> $($casesWithoutScreenshots -join ', '). Ejecuta los casos en navegador real (Playwright/browser) para adjuntar capturas paso a paso."
+        Write-Warning $msgWarn
+        if ($StrictEvidence) {
+            throw $msgWarn
         }
     }
 

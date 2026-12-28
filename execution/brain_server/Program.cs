@@ -354,9 +354,146 @@ app.MapPost("/api/auth/change-password", async (ChangePasswordRequest req, HttpC
     return Results.Ok(new { ok = true, requireRelogin = true });
 }).RequireRateLimiting("auth");
 
+// Recuperación segura de usuario / contraseña (Anti-enumeración + Rate Limit + Token SHA-256 15 min)
+app.MapPost("/api/auth/forgot-account", async (ForgotAccountRequest req, HttpContext ctx, BrainRepository r, CancellationToken ct) =>
+{
+    var ip = ctx.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+    var tipo = string.Equals(req.Tipo, "USERNAME", StringComparison.OrdinalIgnoreCase) ? "USERNAME" : "PASSWORD";
+    var genericMsg = tipo == "USERNAME"
+        ? "Si el correo o cuenta existe y está activa, se ha registrado tu solicitud de recordatorio de usuario. Revisa tu correo corporativo o coordina con el Administrador."
+        : "Si la cuenta existe y está activa, se ha iniciado la recuperación de contraseña. Revisa tu correo corporativo o solicita al Administrador el enlace temporal de 15 minutos.";
+
+    try
+    {
+        var rec = await r.CreateRecoveryRequestAsync(req.Identifier, tipo, ip, ct);
+        var smtpHost = config["Smtp:Host"] ?? Environment.GetEnvironmentVariable("BRAIN_SMTP_HOST");
+
+        if (rec.Found && !string.IsNullOrWhiteSpace(smtpHost) && !string.IsNullOrWhiteSpace(rec.Correo))
+        {
+            var smtpPort = int.TryParse(config["Smtp:Port"] ?? Environment.GetEnvironmentVariable("BRAIN_SMTP_PORT"), out var sp) ? sp : 587;
+            var smtpUser = config["Smtp:User"] ?? Environment.GetEnvironmentVariable("BRAIN_SMTP_USER");
+            var smtpPass = config["Smtp:Password"] ?? Environment.GetEnvironmentVariable("BRAIN_SMTP_PASSWORD");
+            var smtpFrom = config["Smtp:From"] ?? Environment.GetEnvironmentVariable("BRAIN_SMTP_FROM") ?? smtpUser ?? "no-reply@sipecom.com";
+            var smtpSsl = !string.Equals(config["Smtp:EnableSsl"] ?? Environment.GetEnvironmentVariable("BRAIN_SMTP_SSL"), "false", StringComparison.OrdinalIgnoreCase);
+
+            string subject, bodyText;
+            if (tipo == "USERNAME")
+            {
+                subject = "SIPE Agent Brain — Recordatorio de usuario corporativo";
+                bodyText = $"Hola {rec.NombreCompleto},\n\nTu usuario corporativo registrado en SIPE Agent Brain es: {rec.LoginCorporativo}\n\nSi no realizaste esta solicitud, ignora este mensaje o notifica al Administrador.";
+            }
+            else
+            {
+                var issued = await r.IssuePasswordResetTokenAsync(rec.IdUsuario, null, rec.IdSolicitud, ip, "SYSTEM\\RECOVERY", ct);
+                var resetUrl = $"https://{canonicalHost}:{httpsPort}/#reset?token={Uri.EscapeDataString(issued.RawToken)}";
+                subject = "SIPE Agent Brain — Restablecimiento seguro de contraseña (15 min)";
+                bodyText = $"Hola {rec.NombreCompleto},\n\nSe solicitó restablecer tu contraseña en SIPE Agent Brain.\nUsa este enlace de un solo uso (válido por 15 minutos):\n{resetUrl}\n\nSi no solicitaste este cambio, ignora este correo.";
+            }
+
+            try
+            {
+                using var client = new System.Net.Mail.SmtpClient(smtpHost, smtpPort) { EnableSsl = smtpSsl, Timeout = 8000 };
+                if (!string.IsNullOrWhiteSpace(smtpUser) && !string.IsNullOrWhiteSpace(smtpPass))
+                    client.Credentials = new System.Net.NetworkCredential(smtpUser, smtpPass);
+                using var mail = new System.Net.Mail.MailMessage(smtpFrom, rec.Correo, subject, bodyText);
+                await client.SendMailAsync(mail, ct);
+            }
+            catch (Exception ex)
+            {
+                app.Logger.LogWarning(ex, "No se pudo enviar correo SMTP de recuperación; queda pendiente para aprobación del Administrador.");
+            }
+        }
+    }
+    catch (Exception ex)
+    {
+        app.Logger.LogWarning(ex, "Error interno procesando solicitud de recuperación.");
+    }
+
+    // Respuesta idéntica en todos los casos (anti-enumeración OWASP)
+    return Results.Ok(new { ok = true, message = genericMsg });
+}).RequireRateLimiting("auth");
+
+app.MapPost("/api/auth/reset-password", async (ResetPasswordRequest req, HttpContext ctx, BrainRepository r, CancellationToken ct) =>
+{
+    var ip = ctx.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+    var lockKey = $"reset|{ip}";
+    if (failedLogins.TryGetValue(lockKey, out var entry) && entry.LockedUntilUtc > DateTimeOffset.UtcNow)
+    {
+        return Results.Json(new { error = "Demasiados intentos fallidos de restablecimiento. Intenta nuevamente más tarde." }, statusCode: 429);
+    }
+
+    var (ok, err, loginCorp) = await r.ResetPasswordWithTokenAsync(req.Token, req.NewPassword, ip, ct);
+    if (!ok)
+    {
+        var now = DateTimeOffset.UtcNow;
+        failedLogins.AddOrUpdate(
+            lockKey,
+            _ => new FailedLoginEntry(1, null),
+            (_, prev) =>
+            {
+                var count = (prev.LockedUntilUtc.HasValue && prev.LockedUntilUtc.Value <= now) ? 1 : prev.Count + 1;
+                DateTimeOffset? lockedUntil = count >= MaxFailedAttempts ? now.Add(LockoutDuration) : null;
+                return new FailedLoginEntry(count, lockedUntil);
+            });
+        return Results.BadRequest(new { error = err ?? "No se pudo restablecer la contraseña." });
+    }
+
+    failedLogins.TryRemove(lockKey, out _);
+    if (!string.IsNullOrWhiteSpace(loginCorp))
+    {
+        failedLogins.TryRemove($"{ip}|{loginCorp.ToLowerInvariant()}", out _);
+        var shortName = loginCorp.Contains('\\') ? loginCorp.Split('\\').Last().ToLowerInvariant() : loginCorp.ToLowerInvariant();
+        failedLogins.TryRemove($"{ip}|{shortName}", out _);
+    }
+
+    return Results.Ok(new { ok = true, message = "Contraseña restablecida correctamente. Ya puedes iniciar sesión con tu nueva clave." });
+}).RequireRateLimiting("auth");
+
 // ============================================================================
 // ENDPOINTS SOLO ADMINISTRADOR (GESTIÓN DE ACCESOS Y ELIMINACIÓN DE PROYECTOS)
 // ============================================================================
+app.MapGet("/api/admin/recovery-requests", async (HttpContext ctx, BrainRepository r, CancellationToken ct) =>
+{
+    var user = await ResolvePortalUserAsync(ctx, ct);
+    if (user is null) return Results.Unauthorized();
+    if (!user.EsAdmin) return Results.Json(new { error = "Requiere rol Administrador (ADMIN)." }, statusCode: 403);
+    return Results.Ok(await r.ListPendingRecoveryRequestsAsync(ct));
+});
+
+app.MapPost("/api/admin/users/{id:int}/reset-link", async (int id, AdminResetLinkRequest? req, HttpContext ctx, BrainRepository r, CancellationToken ct) =>
+{
+    var user = await ResolvePortalUserAsync(ctx, ct);
+    if (user is null) return Results.Unauthorized();
+    if (!user.EsAdmin) return Results.Json(new { error = "Requiere rol Administrador (ADMIN)." }, statusCode: 403);
+    try
+    {
+        var ip = ctx.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+        var issued = await r.IssuePasswordResetTokenAsync(id, user.IdUsuario, req?.IdSolicitud, ip, user.LoginCorporativo, ct);
+        var resetUrl = $"https://{canonicalHost}:{httpsPort}/#reset?token={Uri.EscapeDataString(issued.RawToken)}";
+        return Results.Ok(new
+        {
+            resetUrl,
+            expiresInMinutes = 15,
+            expiresUtc = issued.ExpiresUtc,
+            loginCorporativo = issued.LoginCorporativo,
+            nombreCompleto = issued.NombreCompleto
+        });
+    }
+    catch (Exception ex)
+    {
+        app.Logger.LogWarning(ex, "Error emitiendo enlace de restablecimiento para usuario {Id}", id);
+        return Results.BadRequest(new { error = "No se pudo generar el enlace de restablecimiento." });
+    }
+});
+
+app.MapPost("/api/admin/recovery-requests/{id:int}/reject", async (int id, HttpContext ctx, BrainRepository r, CancellationToken ct) =>
+{
+    var user = await ResolvePortalUserAsync(ctx, ct);
+    if (user is null) return Results.Unauthorized();
+    if (!user.EsAdmin) return Results.Json(new { error = "Requiere rol Administrador (ADMIN)." }, statusCode: 403);
+    await r.RejectRecoveryRequestAsync(id, user.IdUsuario, user.LoginCorporativo, ct);
+    return Results.Ok(new { ok = true });
+});
 app.MapGet("/api/admin/users", async (HttpContext ctx, BrainRepository r, CancellationToken ct) =>
 {
     var user = await ResolvePortalUserAsync(ctx, ct);
@@ -650,3 +787,6 @@ record PortalLoginRequest(string Login, string Password);
 record ChangePasswordRequest(string CurrentPassword, string NewPassword);
 record CreatePortalUserRequest(string LoginCorporativo, string NombreCompleto, string? Correo, string? CodigoRol, string Password);
 record UpdatePortalUserRequest(string? NombreCompleto, string? Correo, string? CodigoRol, bool? Activo, string? NewPassword);
+record ForgotAccountRequest(string Identifier, string? Tipo);
+record ResetPasswordRequest(string Token, string NewPassword);
+record AdminResetLinkRequest(int? IdSolicitud);

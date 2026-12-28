@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>SIPE Agent Brain — Portal Corporativo QA & Ingeniería</title>
-  <link rel="stylesheet" href="styles.css?v=20261225sec" />
+  <link rel="stylesheet" href="styles.css?v=20261227rec" />
 </head>
 <body>
   <!-- Pantalla de Inicio de Sesión -->
@@ -26,7 +26,48 @@
         </label>
         <div id="loginError" class="login-error hidden"></div>
         <button type="submit" id="btnLoginSubmit" class="btn btn-primary" style="justify-content:center;padding:10px">🔐 Ingresar al Portal</button>
+        <div class="login-links">
+          <button type="button" id="btnShowForgot" class="link-btn">¿Olvidaste tu usuario o contraseña?</button>
+          <button type="button" id="btnShowReset" class="link-btn">Tengo un enlace/token de restablecimiento</button>
+        </div>
       </form>
+
+      <!-- Formulario de Recuperación de Usuario / Contraseña -->
+      <form id="frmForgot" class="form-grid hidden" style="margin-top:16px">
+        <label>¿Qué necesitas recuperar?
+          <select id="forgotType" name="tipo">
+            <option value="PASSWORD">Restablecer mi contraseña</option>
+            <option value="USERNAME">Recordar mi usuario corporativo</option>
+          </select>
+        </label>
+        <label>Correo corporativo o usuario registrado
+          <input id="forgotIdentifier" name="identifier" type="text" placeholder="usuario@sipecom.com o DOMSIPECOM\usuario" maxlength="150" required />
+        </label>
+        <div id="forgotFeedback" class="hidden"></div>
+        <button type="submit" id="btnForgotSubmit" class="btn btn-primary" style="justify-content:center;padding:10px">📩 Solicitar Recuperación</button>
+        <div class="login-links">
+          <button type="button" id="btnBackToLogin1" class="link-btn">← Volver al inicio de sesión</button>
+        </div>
+      </form>
+
+      <!-- Formulario de Restablecimiento con Token (15 min, un solo uso) -->
+      <form id="frmReset" class="form-grid hidden" style="margin-top:16px">
+        <label>Token de restablecimiento (vigencia 15 min, un solo uso)
+          <input id="resetToken" name="token" type="text" placeholder="Pega el token recibido" autocomplete="off" required />
+        </label>
+        <label>Nueva contraseña (10-128 caracteres, mín. 3 tipos: mayús/minús/núm/símbolo)
+          <input id="resetNewPass" name="newPassword" type="password" minlength="10" maxlength="128" autocomplete="new-password" required />
+        </label>
+        <label>Confirmar nueva contraseña
+          <input id="resetConfirmPass" name="confirmPassword" type="password" minlength="10" maxlength="128" autocomplete="new-password" required />
+        </label>
+        <div id="resetFeedback" class="hidden"></div>
+        <button type="submit" id="btnResetSubmit" class="btn btn-primary" style="justify-content:center;padding:10px">🔐 Restablecer Contraseña</button>
+        <div class="login-links">
+          <button type="button" id="btnBackToLogin2" class="link-btn">← Volver al inicio de sesión</button>
+        </div>
+      </form>
+
       <p class="subtitle" style="margin-top:14px;text-align:center">¿Necesitas acceso? Solicita al Administrador tu cuenta con Rol de Vista.</p>
     </div>
   </div>
@@ -127,7 +168,7 @@
   </div>
 
   <div id="toast" class="toast hidden"></div>
-  <script src="wiki.js?v=20261225sec"></script>
-  <script src="app.js?v=20261225sec"></script>
+  <script src="wiki.js?v=20261227rec"></script>
+  <script src="app.js?v=20261227rec"></script>
 </body>
 </html>
