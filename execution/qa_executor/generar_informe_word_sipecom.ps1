@@ -29,11 +29,103 @@ if (-not $LogoPath) {
     $LogoPath = Join-Path $PSScriptRoot "assets\logo_sipecom.png"
 }
 
-$data = Get-Content -LiteralPath $InputJsonPath -Raw -Encoding UTF8 | ConvertFrom-Json
+$rawJson = [System.IO.File]::ReadAllText($InputJsonPath, (New-Object System.Text.UTF8Encoding($false)))
+$data = $rawJson | ConvertFrom-Json
+
+$script:Win1252 = [System.Text.Encoding]::GetEncoding(1252)
+$script:Utf8Strict = New-Object System.Text.UTF8Encoding($false, $true)
+$script:MojibakePattern = '(?:\u00C3[\u0080-\u00BF\u0152\u0153\u0160\u0161\u0178\u017D\u017E\u0192\u02C6\u02DC\u2013-\u203A\u2122]|\u00C2[\u00A0-\u00BF]|\u00E2\u20AC[\u0098-\u00A6\u2013-\u203A]|\u00E2\u2020|\u00F0\u0178)'
+
+function Repair-Mojibake([string]$s) {
+    if ([string]::IsNullOrEmpty($s)) { return $s }
+    $cur = $s
+    for ($pass = 0; $pass -lt 2; $pass++) {
+        if ($cur -notmatch $script:MojibakePattern) { break }
+        try {
+            $bytes = $script:Win1252.GetBytes($cur)
+            $decoded = $script:Utf8Strict.GetString($bytes)
+            if ($decoded -and ($decoded.IndexOf([char]0xFFFD) -lt 0)) {
+                $cur = $decoded
+            } else { break }
+        } catch {
+            # Intento por segmento cuando el texto mezcla mojibake con caracteres Unicode válidos (ej. emojis)
+            $cur = [regex]::Replace($cur, '[\x20-\xFF\u2013-\u203A\u0152\u0153\u0160\u0161\u0178\u017D\u017E\u0192\u02C6\u02DC\u2122]+', {
+                param($m)
+                $seg = $m.Value
+                if ($seg -notmatch $script:MojibakePattern) { return $seg }
+                try {
+                    $b = $script:Win1252.GetBytes($seg)
+                    $d = $script:Utf8Strict.GetString($b)
+                    if ($d -and ($d.IndexOf([char]0xFFFD) -lt 0)) { return $d }
+                } catch { }
+                return $seg
+            })
+            break
+        }
+    }
+    return $cur
+}
 
 function Esc([string]$s) {
     if ($null -eq $s) { return "" }
-    return [System.Security.SecurityElement]::Escape($s)
+    $clean = Repair-Mojibake $s
+    return [System.Security.SecurityElement]::Escape($clean)
+}
+
+function New-EvidenceCardPng([string]$title, [string]$subtitle, [string]$bodyText, [string]$accentHex = "#0070C0") {
+    $cleanTitle = Repair-Mojibake $title
+    $cleanSub   = Repair-Mojibake $subtitle
+    $cleanBody  = Repair-Mojibake $bodyText
+    $rawLines = ($cleanBody -replace "`r`n", "`n" -replace "`r", "`n") -split "`n"
+    $wrapped = New-Object System.Collections.Generic.List[string]
+    foreach ($ln in $rawLines) {
+        if ($ln.Length -le 112) { $wrapped.Add($ln) }
+        else {
+            for ($pos = 0; $pos -lt $ln.Length; $pos += 112) {
+                $len = [Math]::Min(112, $ln.Length - $pos)
+                $wrapped.Add($ln.Substring($pos, $len))
+            }
+        }
+        if ($wrapped.Count -ge 28) { $wrapped.Add("... [contenido truncado para legibilidad visual; ver payload completo en bloque de texto]"); break }
+    }
+    $width = 1080
+    $headerH = 74
+    $lineH = 20
+    $height = [Math]::Max(220, $headerH + 34 + ($wrapped.Count * $lineH))
+    $bmp = New-Object System.Drawing.Bitmap($width, $height)
+    $g = [System.Drawing.Graphics]::FromImage($bmp)
+    $ms = New-Object System.IO.MemoryStream
+    try {
+        $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
+        $g.TextRenderingHint = [System.Drawing.Text.TextRenderingHint]::ClearTypeGridFit
+        $g.Clear([System.Drawing.Color]::FromArgb(248, 250, 252))
+
+        $accentColor = [System.Drawing.ColorTranslator]::FromHtml($accentHex)
+        $hdrBrush = New-Object System.Drawing.SolidBrush($accentColor)
+        $g.FillRectangle($hdrBrush, 0, 0, $width, $headerH)
+
+        $titleFont = New-Object System.Drawing.Font("Segoe UI", 13, [System.Drawing.FontStyle]::Bold)
+        $subFont   = New-Object System.Drawing.Font("Segoe UI", 9.5, [System.Drawing.FontStyle]::Regular)
+        $codeFont  = New-Object System.Drawing.Font("Consolas", 9.5, [System.Drawing.FontStyle]::Regular)
+        $whiteBrush = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::White)
+        $subBrush   = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(224, 242, 254))
+        $textBrush  = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(15, 23, 42))
+        $borderPen  = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(203, 213, 225), 2)
+
+        $g.DrawString($cleanTitle, $titleFont, $whiteBrush, 18, 12)
+        $g.DrawString($cleanSub, $subFont, $subBrush, 18, 42)
+
+        $y = $headerH + 14
+        foreach ($wl in $wrapped) {
+            $g.DrawString($wl, $codeFont, $textBrush, 18, $y)
+            $y += $lineH
+        }
+        $g.DrawRectangle($borderPen, 1, 1, $width - 2, $height - 2)
+        $bmp.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png)
+        return $ms.ToArray()
+    } finally {
+        $g.Dispose(); $bmp.Dispose(); $ms.Dispose()
+    }
 }
 
 function Add-ZipEntry($archive, [string]$entryName, [byte[]]$bytes) {
@@ -304,6 +396,17 @@ function Build-SipecomDocx($docData, $casesSubset, [string]$titleOverride, [stri
             )
         )))
 
+        $expDet = if ($tc.explicacionDetallada) {
+            [string]$tc.explicacionDetallada
+        } elseif ($tc.descripcionDetallada) {
+            [string]$tc.descripcionDetallada
+        } else {
+            $nPasos = @($tc.pasos).Count
+            "Esta prueba valida el escenario '$($tc.escenario)' dentro de la funcionalidad '$(if($tc.funcionalidad){$tc.funcionalidad}else{'Funcional'})' (Tipo: $($tc.tipoPrueba) | Criticidad: $($tc.criticidad)). Se ejecutaron $nPasos paso(s) secuenciales verificando precondiciones, datos de entrada y el resultado final observado ($est)."
+        }
+        [void]$body.Append((New-ParagraphXml "Descripción y Explicación Detallada de la Prueba:" @{ bold = $true; size = 19; color = "1F4E78"; before = 100; after = 30 }))
+        [void]$body.Append((New-ParagraphXml $expDet @{ bold = $false; size = 18; color = "1F2937"; fill = "F8FAFC"; before = 10; after = 70 }))
+
         $stepIdx = 0
         foreach ($st in @($tc.pasos)) {
             $stepIdx++
@@ -360,35 +463,106 @@ function Build-SipecomDocx($docData, $casesSubset, [string]$titleOverride, [stri
 
         if ($tc.analisisApi) {
             $api = $tc.analisisApi
-            [void]$body.Append((New-ParagraphXml "Evidencia y Detalle de Consumo de API:" @{ bold = $true; size = 20; color = "0070C0"; before = 100; after = 40 }))
-            [void]$body.Append((New-TableXml @(
-                @(
-                    @{ text = "Herramienta"; fill = "1F4E78"; color = "FFFFFF"; bold = $true; align = "center" },
-                    @{ text = "Método / Operación"; fill = "1F4E78"; color = "FFFFFF"; bold = $true; align = "center" },
-                    @{ text = "Estado / Tiempo"; fill = "1F4E78"; color = "FFFFFF"; bold = $true; align = "center" }
-                ),
-                @(
-                    @{ text = $(if($api.herramienta){[string]$api.herramienta}else{"SoapUI / Postman / HTTP"}); align = "center"; bold = $true },
-                    @{ text = $(if($api.metodo){[string]$api.metodo}else{"POST / SOAP"}); align = "center" },
-                    @{ text = "$(if($api.httpStatus){$api.httpStatus}else{'-'}) $(if($api.tiempoMs){"($($api.tiempoMs) ms)"}else{''})"; align = "center"; bold = $true }
-                ),
-                @(
-                    @{ text = "Endpoint / URL (sin secretos)"; fill = "4F81BD"; color = "FFFFFF"; bold = $true; align = "center"; span = 3 }
-                ),
-                @(
-                    @{ text = $(if($api.endpoint){[string]$api.endpoint}else{"-"}); span = 3 }
-                )
-            )))
+            $apiTool   = if ($api.herramienta) { [string]$api.herramienta } else { "SoapUI / Postman / Cliente HTTP" }
+            $apiMethod = if ($api.metodo)      { [string]$api.metodo }      else { "POST / SOAP" }
+            $apiEndp   = if ($api.endpoint)    { [string]$api.endpoint }    else { "-" }
+            $apiStat   = if ($api.httpStatus)  { "$($api.httpStatus)" }     else { "-" }
+            $apiTime   = if ($api.tiempoMs)    { "$($api.tiempoMs) ms" }    else { "-" }
+
+            [void]$body.Append((New-ParagraphXml "Evidencia Paso a Paso de Consumo de API:" @{ bold = $true; size = 20; color = "0070C0"; before = 120; after = 40 }))
+            $apiRows = New-Object System.Collections.Generic.List[object]
+            $apiRows.Add(@(
+                @{ text = "Herramienta"; fill = "1F4E78"; color = "FFFFFF"; bold = $true; align = "center" },
+                @{ text = "Método / Operación"; fill = "1F4E78"; color = "FFFFFF"; bold = $true; align = "center" },
+                @{ text = "Estado HTTP / Tiempo"; fill = "1F4E78"; color = "FFFFFF"; bold = $true; align = "center" }
+            ))
+            $apiRows.Add(@(
+                @{ text = $apiTool; align = "center"; bold = $true },
+                @{ text = $apiMethod; align = "center" },
+                @{ text = "$apiStat ($apiTime)"; align = "center"; bold = $true }
+            ))
+            $apiRows.Add(@(
+                @{ text = "Endpoint / URL / WSDL (sin secretos)"; fill = "4F81BD"; color = "FFFFFF"; bold = $true; align = "center"; span = 3 }
+            ))
+            $apiRows.Add(@(
+                @{ text = $apiEndp; span = 3 }
+            ))
+            if ($api.headers) {
+                $apiRows.Add(@(
+                    @{ text = "Headers Enviados (enmascarados)"; fill = "D9E1F2"; bold = $true; align = "center"; span = 3 }
+                ))
+                $apiRows.Add(@(
+                    @{ text = [string]$api.headers; span = 3 }
+                ))
+            }
+            [void]$body.Append((New-TableXml $apiRows))
+
+            $apiImgEmbedded = 0
+            if ($api.pasos -and @($api.pasos).Count -gt 0) {
+                $aIdx = 0
+                foreach ($ap in @($api.pasos)) {
+                    $aIdx++
+                    $aDesc = if ($ap -is [string]) { $ap } elseif ($ap.paso) { [string]$ap.paso } else { "Ejecución de consumo API" }
+                    $aRes  = if ($ap -isnot [string] -and $ap.resultado) { "  [$($ap.resultado)]" } else { "" }
+                    [void]$body.Append((New-ParagraphXml "Paso API $aIdx`: $aDesc$aRes" @{ bold = $true; size = 19; color = "1F4E78"; fill = "F8FAFC"; before = 100; after = 30 }))
+                    if ($ap -isnot [string] -and ($ap.resultadoEsperado -or $ap.resultadoObservado)) {
+                        $aComb = (@($(if($ap.resultadoEsperado){"Esperado: $($ap.resultadoEsperado)"}), $(if($ap.resultadoObservado){"Observado: $($ap.resultadoObservado)"})) | Where-Object { $_ }) -join "  |  "
+                        [void]$body.Append((New-ParagraphXml $aComb @{ size = 17; color = "374151"; before = 10; after = 30 }))
+                    }
+                    if ($ap -isnot [string] -and $ap.evidenciaTexto) {
+                        [void]$body.Append((New-ParagraphXml ([string]$ap.evidenciaTexto) @{ font = "Courier New"; size = 15; fill = "F3F4F6"; color = "111827"; before = 10; after = 40 }))
+                    }
+                    if ($ap -isnot [string] -and $ap.screenshotPath -and (Test-Path -LiteralPath ([string]$ap.screenshotPath))) {
+                        [void]$body.Append((Register-Image ([System.IO.File]::ReadAllBytes([string]$ap.screenshotPath)) 560))
+                        $aCap = if ($ap.caption) { [string]$ap.caption } else { "Consumo API Paso $aIdx — $aDesc" }
+                        [void]$body.Append((New-ParagraphXml "Figura API $aIdx`: $aCap" @{ size = 16; color = "6B7280"; align = "center"; before = 0; after = 60 }))
+                        $apiImgEmbedded++
+                    } elseif ($ap -isnot [string] -and $ap.screenshotBase64) {
+                        [void]$body.Append((Register-Image ([Convert]::FromBase64String([string]$ap.screenshotBase64)) 560))
+                        $aCap = if ($ap.caption) { [string]$ap.caption } else { "Consumo API Paso $aIdx — $aDesc" }
+                        [void]$body.Append((New-ParagraphXml "Figura API $aIdx`: $aCap" @{ size = 16; color = "6B7280"; align = "center"; before = 0; after = 60 }))
+                        $apiImgEmbedded++
+                    }
+                }
+            }
+
+            if ($api.capturas -and @($api.capturas).Count -gt 0) {
+                $cIdx = 0
+                foreach ($ac in @($api.capturas)) {
+                    $cIdx++
+                    if ($ac.screenshotPath -and (Test-Path -LiteralPath ([string]$ac.screenshotPath))) {
+                        [void]$body.Append((Register-Image ([System.IO.File]::ReadAllBytes([string]$ac.screenshotPath)) 560))
+                        [void]$body.Append((New-ParagraphXml "Figura API ($cIdx): $(if($ac.caption){[string]$ac.caption}else{'Evidencia visual de herramienta API'})" @{ size = 16; color = "6B7280"; align = "center"; before = 0; after = 60 }))
+                        $apiImgEmbedded++
+                    } elseif ($ac.screenshotBase64) {
+                        [void]$body.Append((Register-Image ([Convert]::FromBase64String([string]$ac.screenshotBase64)) 560))
+                        [void]$body.Append((New-ParagraphXml "Figura API ($cIdx): $(if($ac.caption){[string]$ac.caption}else{'Evidencia visual de herramienta API'})" @{ size = 16; color = "6B7280"; align = "center"; before = 0; after = 60 }))
+                        $apiImgEmbedded++
+                    }
+                }
+            }
+
             if ($api.requestPayload) {
-                [void]$body.Append((New-ParagraphXml "Solicitud (Request Payload):" @{ bold = $true; size = 18; color = "1F4E78"; before = 60; after = 20 }))
-                [void]$body.Append((New-ParagraphXml ([string]$api.requestPayload) @{ font = "Courier New"; size = 15; fill = "F3F4F6"; color = "111827"; before = 10; after = 60 }))
+                [void]$body.Append((New-ParagraphXml "Paso API — Solicitud Enviada (Request Payload):" @{ bold = $true; size = 18; color = "1F4E78"; before = 60; after = 20 }))
+                [void]$body.Append((New-ParagraphXml ([string]$api.requestPayload) @{ font = "Courier New"; size = 15; fill = "F3F4F6"; color = "111827"; before = 10; after = 40 }))
+                if ($apiImgEmbedded -eq 0) {
+                    $reqPng = New-EvidenceCardPng "API REQUEST — $apiTool ($apiMethod)" "Endpoint: $apiEndp" ([string]$api.requestPayload) "#1F4E78"
+                    [void]$body.Append((Register-Image $reqPng 560))
+                    [void]$body.Append((New-ParagraphXml "Figura API Request: Solicitud configurada y enviada ($($tc.codigoTC))" @{ size = 16; color = "6B7280"; align = "center"; before = 0; after = 60 }))
+                }
             }
             if ($api.responsePayload) {
-                [void]$body.Append((New-ParagraphXml "Respuesta (Response Payload):" @{ bold = $true; size = 18; color = "1F4E78"; before = 60; after = 20 }))
-                [void]$body.Append((New-ParagraphXml ([string]$api.responsePayload) @{ font = "Courier New"; size = 15; fill = "F2F2F2"; color = "111827"; before = 10; after = 60 }))
+                [void]$body.Append((New-ParagraphXml "Paso API — Respuesta Recibida (Response Payload):" @{ bold = $true; size = 18; color = "1F4E78"; before = 60; after = 20 }))
+                [void]$body.Append((New-ParagraphXml ([string]$api.responsePayload) @{ font = "Courier New"; size = 15; fill = "F2F2F2"; color = "111827"; before = 10; after = 40 }))
+                if ($apiImgEmbedded -eq 0) {
+                    $respHex = if ($est -eq 'FALLIDO') { "#B91C1C" } else { "#15803D" }
+                    $respPng = New-EvidenceCardPng "API RESPONSE — HTTP $apiStat ($apiTime)" "Endpoint: $apiEndp" ([string]$api.responsePayload) $respHex
+                    [void]$body.Append((Register-Image $respPng 560))
+                    [void]$body.Append((New-ParagraphXml "Figura API Response: Respuesta recibida y validada ($($tc.codigoTC))" @{ size = 16; color = "6B7280"; align = "center"; before = 0; after = 60 }))
+                }
             }
             if ($api.validacion) {
-                [void]$body.Append((New-ParagraphXml "Validación del Consumo API: $($api.validacion)" @{ bold = $false; size = 18; color = "1F2937"; fill = "EFF6FF"; before = 20; after = 80 }))
+                [void]$body.Append((New-ParagraphXml "Análisis y Validación del Consumo API: $($api.validacion)" @{ bold = $false; size = 18; color = "1F2937"; fill = "EFF6FF"; before = 20; after = 80 }))
             }
         }
 

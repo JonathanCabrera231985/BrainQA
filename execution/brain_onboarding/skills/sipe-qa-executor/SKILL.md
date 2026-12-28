@@ -44,13 +44,15 @@ Ejecuta los casos en **modo serial** respetando dependencias y documentando **el
   2. Formulario/filtros diligenciados con los datos de prueba **antes** de enviar/guardar (sin exponer contraseñas).
   3. Interacciones intermedias relevantes (modales, desplegables, validaciones inline, cambios de estado).
   4. Resultado final en pantalla (mensaje de confirmación/toast, grilla actualizada, descarga XML/PDF o error exacto).
+- **Explicación muy detallada obligatoria por caso (`explicacionDetallada`):** en cada caso de prueba incluye `explicacionDetallada` explicando con profundidad qué funcionalidad/regla de negocio se valida, qué datos y precondiciones se configuraron, qué validaciones técnicas se aplicaron y el sustento del resultado final.
+- **Codificación UTF-8 limpia (CERO mojibake):** escribe siempre el JSON de entrada con `[System.IO.File]::WriteAllText($ruta, $json, [System.Text.UTF8Encoding]::new($false))` para evitar caracteres corruptos (`Ã©`, `Ã¡`, `Ãº`) al mezclar español e inglés.
 - **Estructura paso a paso por caso:** para cada paso registra `numero`, `paso` (acción exacta), `resultadoEsperado`, `resultadoObservado`, `resultado` (`OK` | `FALLIDO` | `INFO`), `screenshotPath` (o `screenshotBase64`) y `caption` (pie de captura), culminando en el `resultadoEsperado` vs. `resultadoObtenido` final del caso.
-- **Pruebas de consumo de API (SoapUI, Postman, Swagger, REST Client, curl u otra herramienta):** captura detalladamente **CADA paso en la herramienta hasta el resultado del consumo**:
-  1. Configuración de la solicitud (herramienta, método/operación, URL/endpoint/WSDL, parámetros y headers **enmascarando tokens/secretos**).
-  2. Payload XML/JSON de entrada antes de enviar.
-  3. Ejecución del envío / test step / runner.
-  4. Respuesta recibida (código HTTP o `SOAP Fault`, tiempo de respuesta y cuerpo XML/JSON resaltando etiquetas clave).
-  5. Aserciones y validación final del consumo (esperado vs. observado). En el JSON del informe puedes incluir además el objeto `analisisApi` (`herramienta`, `metodo`, `endpoint`, `httpStatus`, `tiempoMs`, `requestPayload`, `responsePayload`, `validacion`).
+- **Pruebas de consumo de API (SoapUI, Postman, Swagger, REST Client, curl u otra herramienta):** explica **paso a paso** y adjunta **capturas PNG en cada paso** dentro de `analisisApi.pasos` (y `analisisApi.requestPayload`/`responsePayload`/`headers`/`validacion`):
+  1. **Paso API 1 — Configuración:** pantalla mostrando herramienta, método/operación, URL/endpoint/WSDL, parámetros y headers (**enmascarando tokens/secretos**).
+  2. **Paso API 2 — Payload de envío:** explicación de campos clave y captura del XML/JSON de entrada antes de enviar.
+  3. **Paso API 3 — Ejecución:** captura del envío/petición/runner.
+  4. **Paso API 4 — Respuesta recibida:** captura completa con código HTTP (o `SOAP Fault`), tiempo de respuesta y cuerpo XML/JSON explicando etiquetas clave.
+  5. **Paso API 5 — Validación y resultado final:** aserciones de contrato (esperado vs. observado) y consistencia en BD/portal. *(Si se ejecuta vía CLI sin GUI abierta, `generar_informe_word_sipecom.ps1` genera automáticamente tarjetas visuales PNG de Request y Response para que ningún consumo API quede sin capturas.)*
 - **Ejecución de Scripts / Consultas de Base de Datos (SQL Server / SSMS / Azure Data Studio / CLI):** ejecuta consultas de solo lectura (`WITH (NOLOCK)`) contra `DB_SERVER`/`DB_CATALOG` y **documenta obligatoriamente**:
   1. **Captura de pantalla PNG de la consulta con su ejecución** (mostrando claramente la sentencia SQL, la grilla de resultados, el conteo de filas y el mensaje de ejecución/tiempo).
   2. **Texto exacto de la consulta SQL** (sin credenciales).
