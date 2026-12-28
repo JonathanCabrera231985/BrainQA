@@ -70,7 +70,97 @@ function Repair-Mojibake([string]$s) {
 function Esc([string]$s) {
     if ($null -eq $s) { return "" }
     $clean = Repair-Mojibake $s
+    # Remover caracteres de control ilegales en XML 1.0 (evita error al abrir en Microsoft Word)
+    $clean = [regex]::Replace($clean, '[\x00-\x08\x0B\x0C\x0E-\x1F]', '')
     return [System.Security.SecurityElement]::Escape($clean)
+}
+
+function Annotate-StepScreenshotPng([byte[]]$rawBytes, [string]$stepNum, [string]$stepDesc, [string]$stepRes, $marcas = $null) {
+    if (-not $rawBytes -or $rawBytes.Length -lt 16) { return $rawBytes }
+    $msIn = $null; $srcImg = $null; $bmp = $null; $g = $null; $msOut = $null
+    try {
+        $msIn = New-Object System.IO.MemoryStream(,$rawBytes)
+        $srcImg = [System.Drawing.Image]::FromStream($msIn)
+        $w = $srcImg.Width; $h = $srcImg.Height
+        if ($w -le 0 -or $h -le 0) { return $rawBytes }
+
+        $bannerH = 44
+        $totalH = $h + $bannerH
+        $bmp = New-Object System.Drawing.Bitmap($w, $totalH)
+        $g = [System.Drawing.Graphics]::FromImage($bmp)
+        $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
+        $g.TextRenderingHint = [System.Drawing.Text.TextRenderingHint]::ClearTypeGridFit
+
+        # Barra superior de paso (rojo=FALLIDO, verde=OK, azul SIPECOM=otros)
+        $barColor = switch -Regex ([string]$stepRes) {
+            '^(FALLIDO|FAIL|ERROR)' { [System.Drawing.Color]::FromArgb(185, 28, 28) }
+            '^(OK|EXITOSO|PASS)'    { [System.Drawing.Color]::FromArgb(21, 128, 61) }
+            default                 { [System.Drawing.Color]::FromArgb(0, 112, 192) }
+        }
+        $barBrush = New-Object System.Drawing.SolidBrush($barColor)
+        $badgeBrush = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(15, 23, 42))
+        $whiteBrush = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::White)
+        $g.FillRectangle($barBrush, 0, 0, $w, $bannerH)
+
+        # Pastilla numerada "PASO N"
+        $pillText = "PASO $stepNum"
+        $pillW = [Math]::Max(86, ($pillText.Length * 11) + 20)
+        $g.FillRectangle($badgeBrush, 10, 7, $pillW, 30)
+        $pillFont = New-Object System.Drawing.Font("Segoe UI", [float]11, [System.Drawing.FontStyle]::Bold)
+        $descFont = New-Object System.Drawing.Font("Segoe UI", [float]10.5, [System.Drawing.FontStyle]::Bold)
+        $g.DrawString($pillText, $pillFont, $whiteBrush, [float]18, [float]12)
+
+        $cleanDesc = Repair-Mojibake ([string]$stepDesc)
+        if ($cleanDesc.Length -gt 95) { $cleanDesc = $cleanDesc.Substring(0, 92) + "..." }
+        $labelText = if ($stepRes) { "$cleanDesc  [$stepRes]" } else { $cleanDesc }
+        $g.DrawString($labelText, $descFont, $whiteBrush, [float]($pillW + 22), [float]12)
+
+        # Imagen original debajo del banner
+        $g.DrawImage($srcImg, 0, $bannerH, $w, $h)
+
+        # Recuadros rojos + círculos numerados si el paso incluye coordenadas en `marcas`
+        if ($marcas) {
+            $redPen = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(220, 38, 38), [float]3)
+            $redFill = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(220, 38, 38))
+            $lblFont = New-Object System.Drawing.Font("Segoe UI", [float]9.5, [System.Drawing.FontStyle]::Bold)
+            $mIdx = 0
+            foreach ($mk in @($marcas)) {
+                $mIdx++
+                $mx = [int]$mk.x; $my = ([int]$mk.y) + $bannerH
+                $mw = [Math]::Max(24, [int]$mk.width); $mh = [Math]::Max(20, [int]$mk.height)
+                $mNum = if ($mk.numero) { [string]$mk.numero } else { "$mIdx" }
+                $g.DrawRectangle($redPen, $mx, $my, $mw, $mh)
+                $cx = [Math]::Max(4, $mx - 12); $cy = [Math]::Max($bannerH + 4, $my - 12)
+                $g.FillEllipse($redFill, $cx, $cy, 24, 24)
+                $g.DrawString($mNum, $lblFont, $whiteBrush, [float]($cx + 6), [float]($cy + 3))
+                if ($mk.etiqueta) {
+                    $mkLbl = Repair-Mojibake ([string]$mk.etiqueta)
+                    $lblW = [Math]::Min($w - $cx - 32, ($mkLbl.Length * 8) + 16)
+                    if ($lblW -gt 30) {
+                        $g.FillRectangle($redFill, $cx + 26, $cy + 1, $lblW, 22)
+                        $g.DrawString($mkLbl, $lblFont, $whiteBrush, [float]($cx + 32), [float]($cy + 3))
+                    }
+                }
+            }
+            $redPen.Dispose(); $redFill.Dispose(); $lblFont.Dispose()
+        }
+
+        $borderPen = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(148, 163, 184), 2)
+        $g.DrawRectangle($borderPen, 1, 1, $w - 2, $h + $bannerH - 2)
+        $borderPen.Dispose(); $barBrush.Dispose(); $badgeBrush.Dispose(); $whiteBrush.Dispose(); $pillFont.Dispose(); $descFont.Dispose()
+
+        $msOut = New-Object System.IO.MemoryStream
+        $bmp.Save($msOut, [System.Drawing.Imaging.ImageFormat]::Png)
+        return $msOut.ToArray()
+    } catch {
+        return $rawBytes
+    } finally {
+        if ($g) { $g.Dispose() }
+        if ($bmp) { $bmp.Dispose() }
+        if ($srcImg) { $srcImg.Dispose() }
+        if ($msIn) { $msIn.Dispose() }
+        if ($msOut) { $msOut.Dispose() }
+    }
 }
 
 function New-EvidenceCardPng([string]$title, [string]$subtitle, [string]$bodyText, [string]$accentHex = "#0070C0") {
@@ -199,16 +289,19 @@ function New-TableXml($rows, [int[]]$colWidthsTwips = @()) {
 
 function Build-SipecomDocx($docData, $casesSubset, [string]$titleOverride, [string]$targetPath) {
     $mediaItems = New-Object System.Collections.Generic.List[object]
-    $imgCounter = 1
     $docRels = New-Object System.Collections.Generic.List[object]
-    $nextRelId = 3 # rId1 = header1, rId2 = footer1
+    # Hashtable local (evita colisión $script: con rId1=header1 y rId2=footer1 y reinicia limpio en -SplitByStatus)
+    $imgState = @{ ImgId = 10; RelId = 10 }
 
     function Register-Image([byte[]]$bytes, [int]$maxWidthPx = 560) {
-        $script:imgCounter++
-        $name = "image$($script:imgCounter).png"
-        $rId  = "rId$($script:nextRelId)"
-        $script:nextRelId++
+        if (-not $bytes -or $bytes.Length -lt 16) { return "" }
+        $imgState.ImgId++
+        $imgState.RelId++
+        $curImgId = $imgState.ImgId
+        $name = "image$curImgId.png"
+        $rId  = "rId$($imgState.RelId)"
         $wPx = $maxWidthPx; $hPx = [int]($maxWidthPx * 0.5625)
+        $pngBytes = $bytes
         try {
             $ms = New-Object System.IO.MemoryStream(,$bytes)
             $bmp = [System.Drawing.Image]::FromStream($ms)
@@ -216,14 +309,23 @@ function Build-SipecomDocx($docData, $casesSubset, [string]$titleOverride, [stri
                 $scale = if ($bmp.Width -gt $maxWidthPx) { $maxWidthPx / [double]$bmp.Width } else { 1.0 }
                 $wPx = [int]([Math]::Round($bmp.Width * $scale))
                 $hPx = [int]([Math]::Round($bmp.Height * $scale))
+                # Asegurar formato PNG válido incluso si la captura de origen era JPG/BMP
+                if ($bmp.RawFormat.Guid -ne [System.Drawing.Imaging.ImageFormat]::Png.Guid) {
+                    $msPng = New-Object System.IO.MemoryStream
+                    $bmp.Save($msPng, [System.Drawing.Imaging.ImageFormat]::Png)
+                    $pngBytes = $msPng.ToArray()
+                    $msPng.Dispose()
+                }
             }
             $bmp.Dispose(); $ms.Dispose()
-        } catch { }
-        $mediaItems.Add([PSCustomObject]@{ Path = "word/media/$name"; Bytes = $bytes })
+        } catch {
+            return ""
+        }
+        $mediaItems.Add([PSCustomObject]@{ Path = "word/media/$name"; Bytes = $pngBytes })
         $docRels.Add([PSCustomObject]@{ Id = $rId; Target = "media/$name" })
         $cx = $wPx * 9525
         $cy = $hPx * 9525
-        return "<w:p><w:pPr><w:jc w:val=`"center`"/><w:spacing w:before=`"60`" w:after=`"100`"/></w:pPr><w:r><w:drawing><wp:inline xmlns:wp=`"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing`" xmlns:a=`"http://schemas.openxmlformats.org/drawingml/2006/main`" xmlns:pic=`"http://schemas.openxmlformats.org/drawingml/2006/picture`"><wp:extent cx=`"$cx`" cy=`"$cy`"/><wp:docPr id=`"$($script:imgCounter)`" name=`"$name`"/><a:graphic><a:graphicData uri=`"http://schemas.openxmlformats.org/drawingml/2006/picture`"><pic:pic><pic:nvPicPr><pic:cNvPr id=`"$($script:imgCounter)`" name=`"$name`"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip xmlns:r=`"http://schemas.openxmlformats.org/officeDocument/2006/relationships`" r:embed=`"$rId`"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x=`"0`" y=`"0`"/><a:ext cx=`"$cx`" cy=`"$cy`"/></a:xfrm><a:prstGeom prst=`"rect`"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"
+        return "<w:p><w:pPr><w:jc w:val=`"center`"/><w:spacing w:before=`"60`" w:after=`"100`"/></w:pPr><w:r><w:drawing><wp:inline xmlns:wp=`"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing`" xmlns:a=`"http://schemas.openxmlformats.org/drawingml/2006/main`" xmlns:pic=`"http://schemas.openxmlformats.org/drawingml/2006/picture`"><wp:extent cx=`"$cx`" cy=`"$cy`"/><wp:docPr id=`"$curImgId`" name=`"$name`"/><a:graphic><a:graphicData uri=`"http://schemas.openxmlformats.org/drawingml/2006/picture`"><pic:pic><pic:nvPicPr><pic:cNvPr id=`"$curImgId`" name=`"$name`"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip xmlns:r=`"http://schemas.openxmlformats.org/officeDocument/2006/relationships`" r:embed=`"$rId`"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x=`"0`" y=`"0`"/><a:ext cx=`"$cx`" cy=`"$cy`"/></a:xfrm><a:prstGeom prst=`"rect`"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"
     }
 
     $cliente    = if ($docData.cliente)        { [string]$docData.cliente }        else { [string]$docData.codigoProyecto }
@@ -436,14 +538,20 @@ function Build-SipecomDocx($docData, $casesSubset, [string]$titleOverride, [stri
                 [void]$body.Append((New-ParagraphXml ([string]$st.evidenciaTexto) @{ font = "Courier New"; size = 16; fill = "F3F4F6"; color = "111827"; before = 20; after = 60 }))
             }
             $hasImg = $false
+            $rawStepBytes = $null
             if ($st -isnot [string] -and $st.screenshotPath -and (Test-Path -LiteralPath ([string]$st.screenshotPath))) {
-                $imgBytes = [System.IO.File]::ReadAllBytes([string]$st.screenshotPath)
-                [void]$body.Append((Register-Image $imgBytes 560))
-                $hasImg = $true
+                $rawStepBytes = [System.IO.File]::ReadAllBytes([string]$st.screenshotPath)
             } elseif ($st -isnot [string] -and $st.screenshotBase64) {
-                $imgBytes = [Convert]::FromBase64String([string]$st.screenshotBase64)
-                [void]$body.Append((Register-Image $imgBytes 560))
-                $hasImg = $true
+                $rawStepBytes = [Convert]::FromBase64String([string]$st.screenshotBase64)
+            }
+            if ($rawStepBytes -and $rawStepBytes.Length -ge 16) {
+                $stepMarcas = if ($st -isnot [string] -and $st.marcas) { $st.marcas } elseif ($st -isnot [string] -and $st.annotations) { $st.annotations } else { $null }
+                $annotatedBytes = Annotate-StepScreenshotPng $rawStepBytes $stepNum $stepDesc $stepRes $stepMarcas
+                $imgXml = Register-Image $annotatedBytes 560
+                if ($imgXml) {
+                    [void]$body.Append($imgXml)
+                    $hasImg = $true
+                }
             }
             if ($hasImg) {
                 $caseImgCount++

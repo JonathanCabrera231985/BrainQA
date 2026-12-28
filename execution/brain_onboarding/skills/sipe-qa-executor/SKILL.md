@@ -40,6 +40,31 @@ Ejecuta el verificador determinista (sin imprimir contraseñas):
 ### Paso 4 — Ejecución REAL de Casos de Prueba con Captura Detallada Paso a Paso y Actualización de Casos
 Ejecuta los casos en **modo serial** respetando dependencias y documentando **el recorrido completo paso a paso hasta llegar al resultado final**:
 - **REGLA CRÍTICA — PROHIBIDO DEJAR CASOS COMO `PENDIENTE` CON PASOS TEÓRICOS SIN CAPTURAS:** cuando se solicite ejecutar casos Web/UI (ej. generación de comprobantes `01`, `03`, `04`, `05`, `06`, `07`), **DEBE abrirse el navegador real** (Playwright o subagente `browser`), navegar a las pantallas reales y capturar archivos PNG en `.tmp/evidencias_qa/<CodigoTC>/paso_01_*.png`, `paso_02_*.png`, etc. **Nunca** copies pasos teóricos desde `FuentesMain` diciendo *"Pendiente de ejecución"* sin capturas. Si una salvaguarda (ej. no consumir correos SMTP) impide el clic final de envío, **ejecuta y captura en vivo todos los pasos previos** (Login → Menú → Formulario del comprobante → Selección de datos → Validaciones) y detente únicamente antes del clic bloqueado.
+- **MARCADO VISUAL PASO A PASO EN PANTALLAS (OBLIGATORIO en comprobantes electrónicos):** antes de tomar cada captura con Playwright, resalta en rojo el control interactuado (`outline: 3px solid #DC2626`) con una etiqueta flotante numerada (`Paso N: <acción>`) y/o pasa `marcas: [{ x, y, width, height, numero, etiqueta }]` en el JSON del paso (`generar_informe_word_sipecom.ps1` además estampa automáticamente la barra superior `PASO N — <acción> [OK/FALLIDO]` y los recuadros rojos):
+  ```ts
+  // Helper rápido en Playwright para marcar el control antes de capturar:
+  async function markAndShot(page, selector, num, label, outPath) {
+    await page.evaluate(({ sel, n, txt }) => {
+      const el = document.querySelector(sel);
+      if (!el) return;
+      el.scrollIntoView({ block: 'center' });
+      el.dataset._prevOutline = el.style.outline;
+      el.style.outline = '3px solid #DC2626';
+      const r = el.getBoundingClientRect();
+      const b = document.createElement('div');
+      b.id = '__qa_step_badge';
+      b.textContent = `Paso ${n}: ${txt}`;
+      b.style.cssText = `position:fixed;z-index:999999;left:${Math.max(8,r.left)}px;top:${Math.max(8,r.top-28)}px;background:#DC2626;color:#fff;font:bold 12px Segoe UI;padding:4px 8px;border-radius:4px;box-shadow:0 2px 6px rgba(0,0,0,.35)`;
+      document.body.appendChild(b);
+    }, { sel: selector, n: num, txt: label });
+    await page.screenshot({ path: outPath });
+    await page.evaluate(({ sel }) => {
+      document.getElementById('__qa_step_badge')?.remove();
+      const el = document.querySelector(sel);
+      if (el) el.style.outline = el.dataset._prevOutline || '';
+    }, { sel: selector });
+  }
+  ```
 - **Pruebas Web/UI (Capturas detalladas obligatorias en CADA sub-paso):** usa Playwright (aprovechando `SipecomWordReporter.ts` / `envConfig.ts` si el proyecto tiene suite Playwright) o el subagente `browser`, guardando capturas PNG numeradas por paso en `.tmp/evidencias_qa/<CodigoTC>/` (ej. `paso_01_login.png`, `paso_02_formulario_lleno.png`, `paso_03_confirmacion.png`, `paso_04_resultado_final.png`). **NO entregues solo una captura final**; captura obligatoriamente:
   1. Pantalla inicial / navegación al módulo (URL y título visibles).
   2. Formulario/filtros diligenciados con los datos de prueba **antes** de enviar/guardar (sin exponer contraseñas).
